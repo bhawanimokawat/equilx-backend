@@ -37,6 +37,12 @@ const passwordResetLimiter = rateLimit({
   limit: 5,
 });
 
+const invitationSetupLimiter = rateLimit({
+  ...rateLimitOptions,
+  windowMs: 15 * 60 * 1000,
+  limit: 5,
+});
+
 const paymentLimiter = rateLimit({
   ...rateLimitOptions,
   windowMs: 15 * 60 * 1000,
@@ -49,4 +55,5 @@ module.exports = {
   otpLimiter,
   passwordResetLimiter,
   paymentLimiter,
+  invitationSetupLimiter,
 };

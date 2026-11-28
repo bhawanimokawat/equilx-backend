@@ -1,3 +1,4 @@
+
 const { z } = require("zod");
 
 const studentDetailsSchema = z.object({
@@ -47,7 +48,6 @@ const createBulkStudentInvitationsSchema = z.object({
   });
 });
 
-
 const listStudentInvitationsSchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
@@ -63,16 +63,23 @@ const listStudentInvitationsSchema = z.object({
     .optional(),
 }).strict();
 
-
 const invitationIdSchema = z.object({
   id: z.string().uuid("A valid invitation ID is required."),
 }).strict();
-
 
 const acceptStudentInvitationSchema = z.object({
   token: z.string().trim().min(64).max(128),
 }).strict();
 
+// Public account setup using an invitation token.
+const setupStudentAccountSchema = z.object({
+  token: z.string().trim().min(64).max(128),
+
+  password: z
+    .string()
+    .min(8, "Password must contain at least 8 characters.")
+    .max(128, "Password must not exceed 128 characters."),
+}).strict();
 
 module.exports = {
   createStudentInvitationSchema,
@@ -80,4 +87,5 @@ module.exports = {
   listStudentInvitationsSchema,
   invitationIdSchema,
   acceptStudentInvitationSchema,
+  setupStudentAccountSchema,
 };

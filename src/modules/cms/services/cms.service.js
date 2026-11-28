@@ -97,6 +97,7 @@ async function createTest(bookId, data) {
       title: data.title,
       testNumber: data.testNumber,
       category: data.category,
+      testType: data.testType ?? "PRACTICE",
     },
   });
 }
@@ -202,6 +203,14 @@ async function createTestVersion(testId) {
 }
 
 async function updateTest(testId, data) {
+  if (data.status !== undefined) {
+    const error = new Error(
+      "Test status cannot be changed through this endpoint. Use the dedicated lifecycle endpoints."
+    );
+    error.code = "TEST_STATUS_MANAGED_SEPARATELY";
+    throw error;
+  }
+
   return prisma.test.update({
     where: { id: testId },
     data,
@@ -268,6 +277,29 @@ async function getTestVersionById(versionId) {
         },
       },
       bandConversions: true,
+    },
+  });
+}
+
+async function listTestModulesByVersionId(versionId) {
+  const version = await prisma.testVersion.findUnique({
+    where: { id: versionId },
+    select: { id: true },
+  });
+
+  if (!version) {
+    const error = new Error("The requested test version was not found.");
+    error.code = "TEST_VERSION_NOT_FOUND";
+    throw error;
+  }
+
+  return prisma.testModule.findMany({
+    where: { testVersionId: versionId },
+    orderBy: { position: "asc" },
+    include: {
+      _count: {
+        select: { parts: true },
+      },
     },
   });
 }
@@ -370,6 +402,32 @@ async function getTestModuleById(moduleId) {
           audioAssetKey: true,
           createdAt: true,
           updatedAt: true,
+        },
+      },
+    },
+  });
+}
+
+async function listTestPartsByModuleId(moduleId) {
+  const module = await prisma.testModule.findUnique({
+    where: { id: moduleId },
+    select: { id: true },
+  });
+
+  if (!module) {
+    const error = new Error("The requested test module was not found.");
+    error.code = "TEST_MODULE_NOT_FOUND";
+    throw error;
+  }
+
+  return prisma.testPart.findMany({
+    where: { testModuleId: moduleId },
+    orderBy: { position: "asc" },
+    include: {
+      _count: {
+        select: {
+          groups: true,
+          questions: true,
         },
       },
     },
@@ -585,6 +643,29 @@ async function getQuestionGroupById(groupId) {
 }
 
 
+async function listQuestionGroupsByPartId(partId) {
+  const part = await prisma.testPart.findUnique({
+    where: { id: partId },
+    select: { id: true },
+  });
+
+  if (!part) {
+    const error = new Error("The requested test part was not found.");
+    error.code = "TEST_PART_NOT_FOUND";
+    throw error;
+  }
+
+  return prisma.questionGroup.findMany({
+    where: { testPartId: partId },
+    orderBy: { position: "asc" },
+    include: {
+      _count: {
+        select: { questions: true },
+      },
+    },
+  });
+}
+
 
 async function updateQuestionGroup(groupId, data) {
   const group = await prisma.questionGroup.findUnique({
@@ -746,6 +827,37 @@ async function getQuestionById(questionId) {
   });
 }
 
+async function listQuestionsByPartId(partId) {
+  const part = await prisma.testPart.findUnique({
+    where: { id: partId },
+    select: { id: true },
+  });
+
+  if (!part) {
+    const error = new Error("The requested test part was not found.");
+    error.code = "TEST_PART_NOT_FOUND";
+    throw error;
+  }
+
+  return prisma.question.findMany({
+    where: { testPartId: partId },
+    orderBy: [
+      { position: "asc" },
+      { questionNumber: "asc" },
+    ],
+    include: {
+      answerKey: true,
+      questionGroup: {
+        select: {
+          id: true,
+          title: true,
+          position: true,
+        },
+      },
+    },
+  });
+}
+
 
 
 async function updateQuestion(questionId, data) {
@@ -894,6 +1006,30 @@ async function getAnswerKeyById(answerKeyId) {
   });
 }
 
+async function getAnswerKeyByQuestionId(questionId) {
+  const question = await prisma.question.findUnique({
+    where: { id: questionId },
+    select: {
+      id: true,
+      answerKey: true,
+    },
+  });
+
+  if (!question) {
+    const error = new Error("The requested question was not found.");
+    error.code = "QUESTION_NOT_FOUND";
+    throw error;
+  }
+
+  if (!question.answerKey) {
+    const error = new Error("No answer key exists for this question.");
+    error.code = "ANSWER_KEY_NOT_FOUND";
+    throw error;
+  }
+
+  return question.answerKey;
+}
+
 
 
 
@@ -1007,6 +1143,27 @@ async function getBandConversionById(conversionId) {
         },
       },
     },
+  });
+}
+
+async function listBandConversionsByVersionId(versionId) {
+  const testVersion = await prisma.testVersion.findUnique({
+    where: { id: versionId },
+    select: { id: true },
+  });
+
+  if (!testVersion) {
+    const error = new Error("The requested test version was not found.");
+    error.code = "TEST_VERSION_NOT_FOUND";
+    throw error;
+  }
+
+  return prisma.bandConversionVersion.findMany({
+    where: { testVersionId: versionId },
+    orderBy: [
+      { section: "asc" },
+      { version: "desc" },
+    ],
   });
 }
 
@@ -1168,8 +1325,8 @@ async function bulkImportTest(data) {
 
 
 
-async function validateTestVersion(versionId) {
-  const version = await prisma.testVersion.findUnique({
+async function validateTestVersion(versionId, db = prisma) {
+ const version = await db.testVersion.findUnique({
     where: { id: versionId },
     include: {
       test: {
@@ -1178,6 +1335,7 @@ async function validateTestVersion(versionId) {
           title: true,
           category: true,
           testNumber: true,
+          testType: true,
         },
       },
       modules: {
@@ -1375,6 +1533,7 @@ if (
     testNumber: version.test.testNumber,
     status: version.status,
     valid: errors.length === 0,
+    testType: version.test.testType,
     summary: {
       modules: version.modules.length,
       questions: questionCount,
@@ -1445,6 +1604,526 @@ async function publishTestVersion(versionId) {
 }
 
 
+async function deleteTestVersion(versionId) {
+  return prisma.$transaction(async (tx) => {
+    const version = await tx.testVersion.findUnique({
+      where: { id: versionId },
+      select: {
+        id: true,
+        status: true,
+        _count: {
+          select: {
+            attempts: true,
+            assignmentContents: true,
+          },
+        },
+      },
+    });
+
+    if (!version) {
+      const error = new Error("The requested test version was not found.");
+      error.code = "TEST_VERSION_NOT_FOUND";
+      throw error;
+    }
+
+    if (version.status !== "DRAFT") {
+      const error = new Error("Only draft test versions can be deleted.");
+      error.code = "TEST_VERSION_NOT_DRAFT";
+      throw error;
+    }
+
+    if (
+      version._count.attempts > 0 ||
+      version._count.assignmentContents > 0
+    ) {
+      const error = new Error(
+        "This test version cannot be deleted because it is referenced by attempts or assignments."
+      );
+      error.code = "TEST_VERSION_IN_USE";
+      throw error;
+    }
+
+    // Find all modules belonging to this version.
+    const modules = await tx.testModule.findMany({
+      where: { testVersionId: versionId },
+      select: { id: true },
+    });
+
+    const moduleIds = modules.map((module) => module.id);
+
+    // Find all parts belonging to these modules.
+    const parts = await tx.testPart.findMany({
+      where: { testModuleId: { in: moduleIds } },
+      select: { id: true },
+    });
+
+    const partIds = parts.map((part) => part.id);
+
+    // Find all question groups belonging to these parts.
+    const groups = await tx.questionGroup.findMany({
+      where: { testPartId: { in: partIds } },
+      select: { id: true },
+    });
+
+    const groupIds = groups.map((group) => group.id);
+
+    // Find all questions belonging to these parts.
+    const questions = await tx.question.findMany({
+      where: { testPartId: { in: partIds } },
+      select: { id: true },
+    });
+
+    const questionIds = questions.map((question) => question.id);
+
+    // Delete answer keys before deleting their questions.
+    await tx.answerKey.deleteMany({
+      where: { questionId: { in: questionIds } },
+    });
+
+    // Delete questions before groups and parts.
+    await tx.question.deleteMany({
+      where: { id: { in: questionIds } },
+    });
+
+    // Delete question groups.
+    await tx.questionGroup.deleteMany({
+      where: { id: { in: groupIds } },
+    });
+
+    // Delete test parts.
+    await tx.testPart.deleteMany({
+      where: { id: { in: partIds } },
+    });
+
+    // Delete band conversions and modules.
+    await tx.bandConversionVersion.deleteMany({
+      where: { testVersionId: versionId },
+    });
+
+    await tx.testModule.deleteMany({
+      where: { id: { in: moduleIds } },
+    });
+
+    // Finally, delete the test version.
+    await tx.testVersion.delete({
+      where: { id: versionId },
+    });
+
+    return {
+      id: versionId,
+      deleted: true,
+    };
+  });
+}
+
+
+async function deleteTestModule(moduleId) {
+  return prisma.$transaction(async (tx) => {
+    const module = await tx.testModule.findUnique({
+      where: { id: moduleId },
+      select: {
+        id: true,
+        testVersion: {
+          select: {
+            status: true,
+          },
+        },
+        _count: {
+          select: {
+            attempts: true,
+            assignmentContents: true,
+          },
+        },
+      },
+    });
+
+    if (!module) {
+      const error = new Error("The requested test module was not found.");
+      error.code = "TEST_MODULE_NOT_FOUND";
+      throw error;
+    }
+
+    if (module.testVersion.status !== "DRAFT") {
+      const error = new Error("Only modules in draft test versions can be deleted.");
+      error.code = "TEST_VERSION_NOT_DRAFT";
+      throw error;
+    }
+
+    if (
+      module._count.attempts > 0 ||
+      module._count.assignmentContents > 0
+    ) {
+      const error = new Error(
+        "This module cannot be deleted because it is referenced by attempts or assignments."
+      );
+      error.code = "TEST_MODULE_IN_USE";
+      throw error;
+    }
+
+    const parts = await tx.testPart.findMany({
+      where: { testModuleId: moduleId },
+      select: { id: true },
+    });
+
+    const partIds = parts.map((part) => part.id);
+
+    const groups = await tx.questionGroup.findMany({
+      where: { testPartId: { in: partIds } },
+      select: { id: true },
+    });
+
+    const groupIds = groups.map((group) => group.id);
+
+    const questions = await tx.question.findMany({
+      where: { testPartId: { in: partIds } },
+      select: { id: true },
+    });
+
+    const questionIds = questions.map((question) => question.id);
+
+    await tx.answerKey.deleteMany({
+      where: { questionId: { in: questionIds } },
+    });
+
+    await tx.question.deleteMany({
+      where: { id: { in: questionIds } },
+    });
+
+    await tx.questionGroup.deleteMany({
+      where: { id: { in: groupIds } },
+    });
+
+    await tx.testPart.deleteMany({
+      where: { id: { in: partIds } },
+    });
+
+    await tx.testModule.delete({
+      where: { id: moduleId },
+    });
+
+    return {
+      id: moduleId,
+      deleted: true,
+    };
+  });
+}
+
+
+async function deleteTestPart(partId) {
+  return prisma.$transaction(async (tx) => {
+    const part = await tx.testPart.findUnique({
+      where: { id: partId },
+      select: {
+        id: true,
+        testModule: {
+          select: {
+            testVersion: {
+              select: {
+                status: true,
+              },
+            },
+          },
+        },
+        _count: {
+          select: {
+            attempts: true,
+          },
+        },
+      },
+    });
+
+    if (!part) {
+      const error = new Error("The requested test part was not found.");
+      error.code = "TEST_PART_NOT_FOUND";
+      throw error;
+    }
+
+    if (part.testModule.testVersion.status !== "DRAFT") {
+      const error = new Error(
+        "Only parts in draft test versions can be deleted."
+      );
+      error.code = "TEST_VERSION_NOT_DRAFT";
+      throw error;
+    }
+
+    if (part._count.attempts > 0) {
+      const error = new Error(
+        "This part cannot be deleted because it is referenced by attempts."
+      );
+      error.code = "TEST_PART_IN_USE";
+      throw error;
+    }
+
+    const groups = await tx.questionGroup.findMany({
+      where: { testPartId: partId },
+      select: { id: true },
+    });
+
+    const groupIds = groups.map((group) => group.id);
+
+    const questions = await tx.question.findMany({
+      where: { testPartId: partId },
+      select: { id: true },
+    });
+
+    const questionIds = questions.map((question) => question.id);
+
+    await tx.answerKey.deleteMany({
+      where: { questionId: { in: questionIds } },
+    });
+
+    await tx.question.deleteMany({
+      where: { id: { in: questionIds } },
+    });
+
+    await tx.questionGroup.deleteMany({
+      where: { id: { in: groupIds } },
+    });
+
+    await tx.testPart.delete({
+      where: { id: partId },
+    });
+
+    return {
+      id: partId,
+      deleted: true,
+    };
+  });
+}
+
+
+async function deleteQuestionGroup(groupId) {
+  return prisma.$transaction(async (tx) => {
+    const group = await tx.questionGroup.findUnique({
+      where: { id: groupId },
+      select: {
+        id: true,
+        testPart: {
+          select: {
+            testModule: {
+              select: {
+                testVersion: {
+                  select: {
+                    status: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!group) {
+      const error = new Error("The requested question group was not found.");
+      error.code = "QUESTION_GROUP_NOT_FOUND";
+      throw error;
+    }
+
+    if (group.testPart.testModule.testVersion.status !== "DRAFT") {
+      const error = new Error(
+        "Only question groups in draft test versions can be deleted."
+      );
+      error.code = "TEST_VERSION_NOT_DRAFT";
+      throw error;
+    }
+
+    const questions = await tx.question.findMany({
+      where: { questionGroupId: groupId },
+      select: { id: true },
+    });
+
+    const questionIds = questions.map((question) => question.id);
+
+    // Delete answer keys before their questions.
+    await tx.answerKey.deleteMany({
+      where: { questionId: { in: questionIds } },
+    });
+
+    await tx.question.deleteMany({
+      where: { id: { in: questionIds } },
+    });
+
+    await tx.questionGroup.delete({
+      where: { id: groupId },
+    });
+
+    return {
+      id: groupId,
+      deleted: true,
+    };
+  });
+}
+
+
+
+async function deleteQuestion(questionId) {
+  return prisma.$transaction(async (tx) => {
+    const question = await tx.question.findUnique({
+      where: { id: questionId },
+      select: {
+        id: true,
+        testPart: {
+          select: {
+            testModule: {
+              select: {
+                testVersion: {
+                  select: {
+                    status: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+
+    if (!question) {
+      const error = new Error("The requested question was not found.");
+      error.code = "QUESTION_NOT_FOUND";
+      throw error;
+    }
+
+    if (question.testPart.testModule.testVersion.status !== "DRAFT") {
+      const error = new Error(
+        "Only questions in draft test versions can be deleted."
+      );
+      error.code = "TEST_VERSION_NOT_DRAFT";
+      throw error;
+    }
+
+    const attemptAnswer = await tx.attemptAnswer.findFirst({
+      where: { questionId },
+      select: { id: true },
+    });
+
+    if (attemptAnswer) {
+      const error = new Error(
+        "This question cannot be deleted because student attempt answers reference it."
+      );
+      error.code = "QUESTION_IN_USE";
+      throw error;
+    }
+
+    await tx.answerKey.deleteMany({
+      where: { questionId },
+    });
+
+    await tx.question.delete({
+      where: { id: questionId },
+    });
+
+    return {
+      id: questionId,
+      deleted: true,
+    };
+  });
+}
+
+
+async function deleteAnswerKeyByQuestionId(questionId) {
+  return prisma.$transaction(async (tx) => {
+    const question = await tx.question.findUnique({
+      where: { id: questionId },
+      select: {
+        id: true,
+        testPart: {
+          select: {
+            testModule: {
+              select: {
+                testVersion: {
+                  select: {
+                    status: true,
+                  },
+                },
+              },
+            },
+          },
+        },
+        answerKey: {
+          select: {
+            id: true,
+          },
+        },
+      },
+    });
+
+    if (!question) {
+      const error = new Error("The requested question was not found.");
+      error.code = "QUESTION_NOT_FOUND";
+      throw error;
+    }
+
+    if (question.testPart.testModule.testVersion.status !== "DRAFT") {
+      const error = new Error(
+        "Answer keys can only be deleted from draft test versions."
+      );
+      error.code = "TEST_VERSION_NOT_DRAFT";
+      throw error;
+    }
+
+    if (!question.answerKey) {
+      const error = new Error("No answer key exists for this question.");
+      error.code = "ANSWER_KEY_NOT_FOUND";
+      throw error;
+    }
+
+    await tx.answerKey.delete({
+      where: { questionId },
+    });
+
+    return {
+      id: question.answerKey.id,
+      questionId,
+      deleted: true,
+    };
+  });
+}
+
+
+async function deleteBandConversion(conversionId) {
+  return prisma.$transaction(async (tx) => {
+    const conversion = await tx.bandConversionVersion.findUnique({
+      where: { id: conversionId },
+      select: {
+        id: true,
+        testVersion: {
+          select: {
+            status: true,
+          },
+        },
+      },
+    });
+
+    if (!conversion) {
+      const error = new Error(
+        "The requested band conversion was not found."
+      );
+      error.code = "BAND_CONVERSION_NOT_FOUND";
+      throw error;
+    }
+
+    if (conversion.testVersion.status !== "DRAFT") {
+      const error = new Error(
+        "Only band conversions in draft test versions can be deleted."
+      );
+      error.code = "TEST_VERSION_NOT_DRAFT";
+      throw error;
+    }
+
+    await tx.bandConversionVersion.delete({
+      where: { id: conversionId },
+    });
+
+    return {
+      id: conversionId,
+      deleted: true,
+    };
+  });
+}
+
+
 
 
 module.exports = {
@@ -1462,6 +2141,7 @@ module.exports = {
   updateTestVersion,
   createTestModule,
   getTestModuleById,
+  listTestPartsByModuleId,
   createTestPart,
   getTestPartById,
   updateTestPart,
@@ -1480,4 +2160,17 @@ module.exports = {
   bulkImportTest,
   validateTestVersion,
   publishTestVersion,
+  listTestModulesByVersionId,
+  listQuestionGroupsByPartId,
+  listQuestionsByPartId,
+  getAnswerKeyByQuestionId,
+  listBandConversionsByVersionId,
+  deleteTestVersion,
+  deleteTestModule,
+  deleteTestPart,
+  deleteQuestionGroup,
+  deleteQuestion,
+  deleteAnswerKeyByQuestionId,
+  deleteBandConversion
+
 };

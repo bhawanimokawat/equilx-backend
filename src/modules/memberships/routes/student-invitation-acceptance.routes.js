@@ -1,14 +1,26 @@
+
 const express = require("express");
 
 const { requireAuth } = require("../../../middleware/auth.middleware");
+const {
+  invitationSetupLimiter,
+} = require("../../../middleware/rate-limit.middleware");
 
-const {acceptInvitation,} = require("../controllers/student-invitation.controller");
+const {
+  acceptInvitation,
+  setupStudentAccount,
+} = require("../controllers/student-invitation.controller");
 
 const router = express.Router();
 
-router.use(requireAuth);
+// Public: rate-limited student account setup.
+router.post(
+  "/setup-account",
+  invitationSetupLimiter,
+  setupStudentAccount
+);
 
-// Accept an institute invitation
-router.post("/accept", acceptInvitation);
+// Protected: existing users accept invitations after login.
+router.post("/accept", requireAuth, acceptInvitation);
 
 module.exports = router;

@@ -1,4 +1,3 @@
-
 const express = require("express");
 const helmet = require("helmet");
 const cors = require("cors");
@@ -6,72 +5,58 @@ const cookieParser = require("cookie-parser");
 
 const env = require("./config/env");
 
-// ========================================
-// AUTH & USER MODULES
-// ========================================
-
+// Auth and user modules
 const authRoutes = require("./modules/auth/routes/auth.routes");
 const userRoutes = require("./modules/users/routes/user.routes");
 const organizationRoutes = require("./modules/organizations/routes/organization.routes");
 const membershipRoutes = require("./modules/memberships/routes/membership.routes");
 const studentInvitationAcceptanceRoutes = require("./modules/memberships/routes/student-invitation-acceptance.routes");
+const trainerInvitationAcceptanceRoutes = require("./modules/memberships/routes/trainer-invitation-acceptance.routes");
 
-// ========================================
-// DOCUMENTATION
-// ========================================
-
+// Documentation
 const docsRoutes = require("./routes/docs.routes");
 
-// ========================================
-// CRM, CMS & IELTS MODULES
-// ========================================
-
+// CRM and CMS
 const crmRoutes = require("./modules/crm/routes/crm.routes");
 const cmsRoutes = require("./modules/cms/routes/cms.routes");
 
+// IELTS modules
 const attemptRoutes = require("./modules/attempts/routes/attempt.routes");
 const mockRoutes = require("./modules/mock/routes/mock.routes");
 const practiceRoutes = require("./modules/practice/routes/practice.routes");
 const resultRoutes = require("./modules/results/routes/result.routes");
 
-// ========================================
-// MARKETING
-// ========================================
-
+// Marketing
 const marketingRoutes = require("./modules/marketing/routes/marketing.routes");
 
-// ========================================
-// PAYMENTS & SUBSCRIPTIONS
-// ========================================
-
+// Payments and subscriptions
 const paymentRoutes = require("./modules/payments/routes/payment.routes");
 const paymentController = require("./modules/payments/controllers/payment.controller");
-
 const subscriptionRoutes = require("./modules/subscriptions/routes/subscription.routes");
 const planRoutes = require("./modules/plans/routes/plan.routes");
 const invoiceRoutes = require("./modules/invoices/routes/invoice.routes");
 
-// ========================================
-// INSTITUTE MODULES
-// ========================================
-
+// Institute modules
 const assignmentRoutes = require("./modules/assignments/routes/assignment.routes");
 const batchRoutes = require("./modules/batches/routes/batch.routes");
 const chatRoutes = require("./modules/chat/routes/chat.routes");
 
-// ========================================
-// EQUILX SUPPORT CHAT
-// ========================================
-
+// Support chat
 const supportChatRoutes = require("./modules/support-chat/routes/support-chat.routes");
 
-// ========================================
-// LEARNING MODULES
-// ========================================
-
+// Learning modules
 const writingRoutes = require("./modules/writing/routes/writing.routes");
 const speakingRoutes = require("./modules/speaking/routes/speaking.routes");
+const studyMaterialRoutes = require("./modules/materials/routes/material.routes");
 
+
+//ai
+const aiAdminRoutes = require("./modules/admin/ai/routes/ai-admin.routes");
+
+// institute-billing
+const instituteBillingRoutes = require("./modules/institute-billing/routes/institute-billing.routes")
+
+// Middleware
 const {
   apiLimiter,
 } = require("./middleware/rate-limit.middleware");
@@ -81,24 +66,15 @@ const {
   errorHandler,
 } = require("./middleware/error.middleware");
 
-// ========================================
-// EXPRESS APP
-// ========================================
-
+// Express app
 const app = express();
 
 app.disable("x-powered-by");
 
-// ========================================
-// SECURITY
-// ========================================
-
+// Security
 app.use(helmet());
 
-// ========================================
-// CORS CONFIGURATION
-// ========================================
-
+// CORS
 const allowedOrigins = env.FRONTEND_URL
   .split(",")
   .map((url) => url.trim().replace(/\/+$/, ""))
@@ -115,22 +91,14 @@ app.use(
         new Error("Origin not allowed by CORS")
       );
     },
-
     credentials: true,
   })
 );
 
-// ========================================
-// GENERAL API RATE LIMITING
-// ========================================
-
+// API rate limiting
 app.use("/api", apiLimiter);
 
-// ========================================
-// RAZORPAY WEBHOOK
-// Raw body required for signature verification
-// ========================================
-
+// Razorpay webhook
 app.post(
   "/api/v1/payments/webhook",
   express.raw({
@@ -140,10 +108,7 @@ app.post(
   paymentController.handleWebhook
 );
 
-// ========================================
-// REQUEST BODY PARSING
-// ========================================
-
+// Request body parsing
 app.use(
   express.json({
     limit: "100kb",
@@ -159,10 +124,7 @@ app.use(
 
 app.use(cookieParser());
 
-// ========================================
-// HEALTH CHECK
-// ========================================
-
+// Health check
 app.get("/api/v1/health", (req, res) => {
   res.status(200).json({
     success: true,
@@ -170,35 +132,26 @@ app.get("/api/v1/health", (req, res) => {
   });
 });
 
-// ========================================
-// API ROUTES
-// ========================================
-
 // Documentation
 app.use("/api/v1/docs", docsRoutes);
 
-// Authentication
+// Authentication and users
 app.use("/api/v1/auth", authRoutes);
-
-// Users
 app.use("/api/v1/users", userRoutes);
-
-// Organizations
 app.use("/api/v1/organizations", organizationRoutes);
-
-// Institute memberships
 app.use("/api/v1/institutes", membershipRoutes);
 
-// Student invitations
+app.use(
+  "/api/v1/trainer-invitations",
+  trainerInvitationAcceptanceRoutes
+);
+
 app.use(
   "/api/v1/student-invitations",
   studentInvitationAcceptanceRoutes
 );
 
-// ========================================
-// CRM & CMS
-// ========================================
-
+// CRM and CMS
 app.use(
   "/api/v1/institutes/:instituteId/crm",
   crmRoutes
@@ -206,88 +159,48 @@ app.use(
 
 app.use("/api/v1/cms", cmsRoutes);
 
-// ========================================
-// IELTS ATTEMPTS, MOCKS & PRACTICE
-// ========================================
-
+// IELTS attempts, mocks, practice and results
 app.use("/api/v1/attempts", attemptRoutes);
 app.use("/api/v1/mock", mockRoutes);
 app.use("/api/v1/practice", practiceRoutes);
 app.use("/api/v1/results", resultRoutes);
 
-// ========================================
-// MARKETING
-// ========================================
-
+// Marketing
 app.use("/api/v1/marketing", marketingRoutes);
 
-// ========================================
-// PAYMENTS, PLANS & SUBSCRIPTIONS
-// ========================================
-
+// Payments and subscriptions
 app.use("/api/v1/payments", paymentRoutes);
-
-app.use(
-  "/api/v1/subscriptions",
-  subscriptionRoutes
-);
-
+app.use("/api/v1/subscriptions", subscriptionRoutes);
 app.use("/api/v1/plans", planRoutes);
-
 app.use("/api/v1/invoices", invoiceRoutes);
 
-// ========================================
-// EQUILX SUPPORT CHAT
-//
-// IMPORTANT:
-// Register the specific Support Chat router
-// before generic /api/v1 institute routers.
-//
-// Individual Student:
-// /api/v1/support-chat/conversations
-//
-// Institute Student:
-// /api/v1/:instituteId/conversations
-// ========================================
+// Support chat
+app.use("/api/v1/support-chat", supportChatRoutes);
 
-app.use(
-  "/api/v1/support-chat",
-  supportChatRoutes
-);
-
-// ========================================
-// GENERIC INSTITUTE ROUTES
-// ========================================
-
+// Institute routes
 app.use("/api/v1", assignmentRoutes);
-
 app.use("/api/v1", batchRoutes);
-
 app.use("/api/v1", chatRoutes);
 
-// ========================================
-// WRITING, SPEAKING & MATERIALS
-// ========================================
-
+// Learning modules
 app.use("/api/v1/writing", writingRoutes);
-
 app.use("/api/v1/speaking", speakingRoutes);
+app.use("/api/v1/materials", studyMaterialRoutes);
 
 
-// ========================================
-// 404 HANDLER
-// ========================================
 
+//ai
+
+app.use("/api/v1/admin/ai", aiAdminRoutes);
+
+// institute-billing 
+app.use(
+  "/api/v1/institutes/:instituteId/billing",
+  instituteBillingRoutes
+);
+
+// Error handling
 app.use(notFoundHandler);
-
-// ========================================
-// GLOBAL ERROR HANDLER
-// ========================================
-
 app.use(errorHandler);
-
-// ========================================
-// EXPORT
-// ========================================
 
 module.exports = app;

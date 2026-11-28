@@ -268,10 +268,11 @@ model InstituteMembership {
 }
 
 model MembershipInvitation {
-  id              String  @id @default(uuid()) @db.Uuid
-  instituteId     String  @db.Uuid
-  invitedByUserId String  @db.Uuid
-  invitedUserId   String? @db.Uuid
+  id              String         @id @default(uuid()) @db.Uuid
+  instituteId     String         @db.Uuid
+  invitedByUserId String         @db.Uuid
+  invitedUserId   String?        @db.Uuid
+  role            MembershipRole @default(INSTITUTE_STUDENT)
 
   inviteeEmail String
   inviteeName  String? @db.VarChar(120)
@@ -625,11 +626,26 @@ enum TestCategory {
   GENERAL_TRAINING
 }
 
+enum TestType {
+  PRACTICE
+  MOCK
+}
+
 enum ContentStatus {
   DRAFT
   IN_REVIEW
   PUBLISHED
   ARCHIVED
+}
+
+enum AttemptSource {
+  SELF_SERVICE
+  ASSIGNMENT
+}
+
+enum AssignmentContentScope {
+  FULL_TEST
+  MODULE
 }
 
 enum QuestionType {
@@ -687,6 +703,7 @@ model Test {
   title      String
   testNumber Int
   category   TestCategory
+  testType   TestType      @default(PRACTICE)
   status     ContentStatus @default(DRAFT)
   createdAt  DateTime      @default(now())
   updatedAt  DateTime      @updatedAt
@@ -731,10 +748,12 @@ model TestModule {
   testVersion TestVersion @relation(fields: [testVersionId], references: [id], onDelete: Restrict)
   parts       TestPart[]
 
-  attempts Attempt[] @relation("AttemptModule")
+  attempts           Attempt[]           @relation("AttemptModule")
+  assignmentContents AssignmentContent[] @relation("AssignmentContentModule")
 
   @@unique([testVersionId, section])
   @@unique([testVersionId, position])
+  @@unique([id, testVersionId])
   @@index([section])
 }
 
@@ -839,6 +858,7 @@ model Attempt {
   lastSavedAt DateTime?
   createdAt   DateTime      @default(now())
   updatedAt   DateTime      @updatedAt
+  source      AttemptSource @default(SELF_SERVICE)
 
   writingSubmissions  WritingSubmission[]
   speakingSubmissions SpeakingSubmission[]
@@ -1220,18 +1240,22 @@ model Assignment {
 }
 
 model AssignmentContent {
-  id            String   @id @default(uuid()) @db.Uuid
-  assignmentId  String   @db.Uuid
-  testVersionId String   @db.Uuid
+  id            String                 @id @default(uuid()) @db.Uuid
+  assignmentId  String                 @db.Uuid
+  testVersionId String                 @db.Uuid
   position      Int
   instructions  String?
-  createdAt     DateTime @default(now())
+  createdAt     DateTime               @default(now())
+  scope         AssignmentContentScope @default(FULL_TEST)
+  moduleId      String?                @db.Uuid
+  completions   AssignmentCompletion[]
 
   assignment  Assignment  @relation(fields: [assignmentId], references: [id], onDelete: Restrict)
   testVersion TestVersion @relation(fields: [testVersionId], references: [id], onDelete: Restrict)
+  module      TestModule? @relation("AssignmentContentModule", fields: [moduleId, testVersionId], references: [id, testVersionId], onDelete: Restrict)
 
   @@unique([assignmentId, position])
-  @@unique([assignmentId, testVersionId])
+  @@index([assignmentId, testVersionId])
   @@index([testVersionId])
 }
 
@@ -1272,22 +1296,25 @@ model AssignmentTarget {
 }
 
 model AssignmentCompletion {
-  id                 String    @id @default(uuid()) @db.Uuid
-  assignmentTargetId String    @db.Uuid
-  attemptId          String?   @db.Uuid
-  progress           Int       @default(0)
-  resultSnapshot     Json?
-  startedAt          DateTime?
-  completedAt        DateTime?
-  createdAt          DateTime  @default(now())
-  updatedAt          DateTime  @updatedAt
+  id                  String    @id @default(uuid()) @db.Uuid
+  assignmentTargetId  String    @db.Uuid
+  assignmentContentId String?   @db.Uuid
+  attemptId           String?   @db.Uuid
+  progress            Int       @default(0)
+  resultSnapshot      Json?
+  startedAt           DateTime?
+  completedAt         DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 
-  assignmentTarget AssignmentTarget @relation(fields: [assignmentTargetId], references: [id], onDelete: Restrict)
-  attempt          Attempt?         @relation(fields: [attemptId], references: [id], onDelete: Restrict)
+  assignmentTarget  AssignmentTarget   @relation(fields: [assignmentTargetId], references: [id], onDelete: Restrict)
+  assignmentContent AssignmentContent? @relation(fields: [assignmentContentId], references: [id], onDelete: Restrict)
+  attempt           Attempt?           @relation(fields: [attemptId], references: [id], onDelete: Restrict)
 
   @@unique([assignmentTargetId, attemptId])
   @@index([assignmentTargetId, completedAt])
   @@index([attemptId])
+  @@index([assignmentContentId])
 }
 
 model InstituteReportSnapshot {
@@ -1869,6 +1896,14 @@ model StudyMaterial {
   duration    String?
   featured    Boolean             @default(false)
   status      StudyMaterialStatus @default(DRAFT)
+
+  // PDF file metadata
+  fileKey        String?   @unique
+  fileName       String?
+  fileMimeType   String?
+  fileSizeBytes  Int?
+  fileUploadedAt DateTime?
+  allowDownload  Boolean   @default(true)
 
   createdAt   DateTime  @default(now())
   updatedAt   DateTime  @updatedAt

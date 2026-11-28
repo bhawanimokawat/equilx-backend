@@ -16,6 +16,7 @@ async function startAttempt({
   usageType,
   moduleId,
   partId,
+  source = "SELF_SERVICE",
 }) {
   if (!userId) {
     throw createServiceError(
@@ -33,6 +34,13 @@ async function startAttempt({
     );
   }
 
+  if (!["SELF_SERVICE", "ASSIGNMENT"].includes(source)) {
+    throw createServiceError(
+      "Invalid attempt source.",
+      400,
+      "INVALID_ATTEMPT_SOURCE"
+    );
+  }
   const hasModule = Boolean(moduleId);
   const hasPart = Boolean(partId);
 
@@ -96,10 +104,9 @@ async function startAttempt({
   }
 
   if (
-    testVersion.status !== "PUBLISHED" ||
-    testVersion.test.status !== "PUBLISHED" ||
-    !testVersion.test.book.isActive
-  ) {
+  testVersion.status !== "PUBLISHED" ||
+  !testVersion.test.book.isActive
+) {
     throw createServiceError(
       "This test is not available for attempts.",
       400,
@@ -200,6 +207,7 @@ async function startAttempt({
       userId,
       testVersionId,
       usageType,
+      source,
       moduleId: moduleId || null,
       partId: partId || null,
       startedAt,
@@ -216,6 +224,7 @@ async function startAttempt({
       startedAt: true,
       deadlineAt: true,
       createdAt: true,
+      source: true,
     },
   });
 
@@ -470,204 +479,181 @@ async function getAttemptById({ userId, attemptId }) {
 }
 
 
+
 async function submitAttempt({ userId, attemptId }) {
-    if (!userId) {
-        throw createServiceError(
-            "Authentication is required.",
-            401,
-            "UNAUTHORIZED"
-        );
+  if (!userId || !attemptId) {
+    throw createServiceError(
+      "User ID and attempt ID are required.",
+      400,
+      "INVALID_SUBMISSION"
+    );
+  }
+
+  return prisma.$transaction(async (tx) => {
+    const attempt = await tx.attempt.findFirst({
+      where: {
+        id: attemptId,
+        userId,
+      },
+      select: {
+        id: true,
+        userId: true,
+        usageType: true,
+        status: true,
+        deadlineAt: true,
+        moduleId: true,
+        partId: true,
+      },
+    });
+
+    if (!attempt) {
+      throw createServiceError(
+        "Attempt not found.",
+        404,
+        "ATTEMPT_NOT_FOUND"
+      );
+    }
+
+    if (attempt.status !== "IN_PROGRESS") {
+      throw createServiceError(
+        "This attempt has already been submitted or is no longer active.",
+        409,
+        "ATTEMPT_NOT_IN_PROGRESS"
+      );
     }
 
     const now = new Date();
 
-    return prisma.$transaction(
-        async (tx) => {
-            // 1. Verify attempt ownership and status.
-            const attempt = await tx.attempt.findFirst({
-                where: {
-                    id: attemptId,
-                    userId,
-                },
-                select: {
-                    id: true,
-                    testVersionId: true,
-                    usageType: true,
-                    moduleId: true,
-                    partId: true,
-                    status: true,
-                    deadlineAt: true,
-                },
-            });
+    const isDeadlinePassed =
+      attempt.deadlineAt &&
+      attempt.deadlineAt.getTime() <= now.getTime();
 
-            if (!attempt) {
-                throw createServiceError(
-                    "Attempt not found.",
-                    404,
-                    "ATTEMPT_NOT_FOUND"
-                );
-            }
+    const finalStatus = isDeadlinePassed
+      ? "AUTO_SUBMITTED"
+      : "SUBMITTED";
 
-            if (attempt.status !== "IN_PROGRESS") {
-                throw createServiceError(
-                    "This attempt has already been submitted or is no longer active.",
-                    400,
-                    "ATTEMPT_NOT_IN_PROGRESS"
-                );
-            }
+    // Atomically claim the attempt to prevent duplicate submissions.
+    const updateResult = await tx.attempt.updateMany({
+      where: {
+        id: attempt.id,
+        userId,
+        status: "IN_PROGRESS",
+      },
+      data: {
+        status: finalStatus,
+        submittedAt: now,
+      },
+    });
 
-            // 2. Determine submission type.
-            const isDeadlinePassed =
-                attempt.deadlineAt && now >= attempt.deadlineAt;
+    if (updateResult.count !== 1) {
+      throw createServiceError(
+        "This attempt has already been submitted or is no longer active.",
+        409,
+        "ATTEMPT_ALREADY_SUBMITTED"
+      );
+    }
 
-            const finalStatus = isDeadlinePassed
-                ? "AUTO_SUBMITTED"
-                : "SUBMITTED";
+    const scoring = {};
 
-            // 3. Update only if the attempt is still active.
-            const updateResult = await tx.attempt.updateMany({
-                where: {
-                    id: attemptId,
-                    userId,
-                    status: "IN_PROGRESS",
-                    OR: [
-                        { deadlineAt: null },
-                        { deadlineAt: { gt: now } },
-                        ...(isDeadlinePassed
-                            ? [{ deadlineAt: { lte: now } }]
-                            : []),
-                    ],
-                },
-                data: {
-                    status: finalStatus,
-                    submittedAt: now,
-                },
-            });
+    if (attempt.usageType === "FULL_MOCK") {
+      // Save Listening score.
+      scoring.listening = await saveObjectiveSectionScore({
+        attemptId: attempt.id,
+        section: "LISTENING",
+        db: tx,
+      });
 
-            if (updateResult.count !== 1) {
-                throw createServiceError(
-                    "This attempt has already been submitted or is no longer active.",
-                    400,
-                    "ATTEMPT_NOT_IN_PROGRESS"
-                );
-            }
+      // Save Reading score.
+      scoring.reading = await saveObjectiveSectionScore({
+        attemptId: attempt.id,
+        section: "READING",
+        db: tx,
+      });
+    } else if (attempt.usageType === "PRACTICE") {
+      let section = null;
 
-            // 4. Calculate scores according to attempt type.
-            let scoring;
+      if (attempt.partId) {
+        const part = await tx.testPart.findUnique({
+          where: {
+            id: attempt.partId,
+          },
+          select: {
+            testModule: {
+              select: {
+                section: true,
+              },
+            },
+          },
+        });
 
-            if (attempt.usageType === "FULL_MOCK") {
-                await saveObjectiveSectionScore({
-                    attemptId,
-                    section: "LISTENING",
-                    db: tx,
-                });
+        section = part?.testModule?.section || null;
+      } else if (attempt.moduleId) {
+        const module = await tx.testModule.findUnique({
+          where: {
+            id: attempt.moduleId,
+          },
+          select: {
+            section: true,
+          },
+        });
 
-                await saveObjectiveSectionScore({
-                    attemptId,
-                    section: "READING",
-                    db: tx,
-                });
+        section = module?.section || null;
+      }
 
-                scoring = {
-                    listening: "COMPLETED",
-                    reading: "COMPLETED",
-                    writing: "PENDING",
-                    speaking: "PENDING",
-                };
-            } else if (attempt.usageType === "PRACTICE") {
-                let practiceSection;
+      if (!section) {
+        throw createServiceError(
+          "Unable to determine the practice attempt section.",
+          400,
+          "INVALID_PRACTICE_SCOPE"
+        );
+      }
 
-                if (attempt.partId) {
-                    const part = await tx.testPart.findUnique({
-                        where: {
-                            id: attempt.partId,
-                        },
-                        select: {
-                            testModule: {
-                                select: {
-                                    section: true,
-                                },
-                            },
-                        },
-                    });
+      if (["LISTENING", "READING"].includes(section)) {
+        scoring[section.toLowerCase()] =
+          await saveObjectiveSectionScore({
+            attemptId: attempt.id,
+            section,
+            db: tx,
+          });
+      } else {
+        scoring[section.toLowerCase()] = {
+          status: "PENDING",
+          message: "AI evaluation is not triggered during attempt submission.",
+        };
+      }
+    } else {
+      throw createServiceError(
+        "Unsupported attempt usage type.",
+        400,
+        "UNSUPPORTED_ATTEMPT_TYPE"
+      );
+    }
 
-                    practiceSection = part?.testModule?.section;
-                } else if (attempt.moduleId) {
-                    const module = await tx.testModule.findUnique({
-                        where: {
-                            id: attempt.moduleId,
-                        },
-                        select: {
-                            section: true,
-                        },
-                    });
+    const submittedAttempt = await tx.attempt.findUnique({
+      where: {
+        id: attempt.id,
+      },
+      select: {
+        id: true,
+        userId: true,
+        testVersionId: true,
+        moduleId: true,
+        partId: true,
+        usageType: true,
+        status: true,
+        startedAt: true,
+        deadlineAt: true,
+        submittedAt: true,
+      },
+    });
 
-                    practiceSection = module?.section;
-                }
-
-                if (!practiceSection) {
-                    throw createServiceError(
-                        "Practice section could not be identified.",
-                        400,
-                        "INVALID_PRACTICE_SCOPE"
-                    );
-                }
-
-                if (
-                    ["LISTENING", "READING"].includes(practiceSection)
-                ) {
-                    await saveObjectiveSectionScore({
-                        attemptId,
-                        section: practiceSection,
-                        db: tx,
-                    });
-
-                    scoring = {
-                        practice: "COMPLETED",
-                    };
-                } else {
-                    scoring = {
-                        practice: "PENDING",
-                    };
-                }
-            } else {
-                throw createServiceError(
-                    "Unsupported attempt usage type.",
-                    400,
-                    "INVALID_USAGE_TYPE"
-                );
-            }
-
-            // 5. Retrieve final attempt details.
-            const submittedAttempt = await tx.attempt.findFirst({
-                where: {
-                    id: attemptId,
-                    userId,
-                },
-                select: {
-                    id: true,
-                    testVersionId: true,
-                    usageType: true,
-                    moduleId: true,
-                    partId: true,
-                    status: true,
-                    startedAt: true,
-                    submittedAt: true,
-                    deadlineAt: true,
-                },
-            });
-
-            // 6. Return submission information.
-            return {
-                ...submittedAttempt,
-                scoring,
-            };
-        },
-        {
-            isolationLevel: "Serializable",
-        }
-    );
+    return {
+      attempt: submittedAttempt,
+      scoring,
+    };
+  });
 }
+
 
 async function getAttemptAnswers({ userId, attemptId }) {
   if (!userId) {
@@ -898,13 +884,14 @@ async function getAttemptResult({ userId, attemptId }) {
     );
   }
 
-  return {
-    attemptId: attempt.id,
-    usageType: attempt.usageType,
-    status: attempt.status,
-    submittedAt: attempt.submittedAt,
-    result,
-  };
+return {
+  attemptId: attempt.id,
+  usageType: attempt.usageType,
+  source: attempt.source,
+  status: attempt.status,
+  submittedAt: attempt.submittedAt,
+  result,
+};
 }
 
 module.exports = {

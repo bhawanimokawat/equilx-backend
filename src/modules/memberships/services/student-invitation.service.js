@@ -174,6 +174,7 @@ async function createOneStudentInvitation({
     where: {
       instituteId,
       inviteeEmail: email,
+      role: "INSTITUTE_STUDENT",
       status: "PENDING",
       expiresAt: { lte: now },
     },
@@ -184,6 +185,7 @@ async function createOneStudentInvitation({
     where: {
       instituteId,
       inviteeEmail: email,
+      role: "INSTITUTE_STUDENT",
       status: "PENDING",
       expiresAt: { gt: now },
     },
@@ -207,6 +209,7 @@ async function createOneStudentInvitation({
       instituteId,
       invitedByUserId,
       invitedUserId: null,
+      role: "INSTITUTE_STUDENT",
       inviteeEmail: email,
       inviteeName: student.name || null,
       inviteePhone: student.phone || null,
@@ -363,12 +366,13 @@ async function listStudentInvitations({
   }
 
   const where = {
-    instituteId,
-    ...(senderRole === "TRAINER"
-      ? { invitedByUserId: userId }
-      : {}),
-    ...(status ? { status } : {}),
-  };
+  instituteId,
+  role: "INSTITUTE_STUDENT",
+  ...(senderRole === "TRAINER"
+    ? { invitedByUserId: userId }
+    : {}),
+  ...(status ? { status } : {}),
+};
 
   const skip = (page - 1) * limit;
 
@@ -597,6 +601,202 @@ async function cancelStudentInvitation({
     },
   });
 }
+
+
+async function setupStudentAccountFromInvitation({
+  token,
+  passwordHash,
+}) {
+  if (!token || !passwordHash) {
+    throw createServiceError(
+      400,
+      "INVALID_ACCEPTANCE_DETAILS",
+      "A valid invitation token and password are required."
+    );
+  }
+
+  const tokenHash = hashInvitationToken(token);
+
+  let result;
+
+  try {
+    result = await prisma.$transaction(async (tx) => {
+      const invitation = await tx.membershipInvitation.findUnique({
+        where: { tokenHash },
+        include: {
+          institute: {
+            select: {
+              id: true,
+              status: true,
+            },
+          },
+        },
+      });
+
+      if (!invitation) {
+        throw createServiceError(
+          404,
+          "INVITATION_NOT_FOUND",
+          "Invalid invitation link."
+        );
+      }
+
+      if (invitation.status !== "PENDING") {
+        throw createServiceError(
+          409,
+          "INVITATION_NOT_PENDING",
+          "This invitation is no longer available."
+        );
+      }
+
+      const now = new Date();
+
+      if (invitation.expiresAt <= now) {
+        await tx.membershipInvitation.updateMany({
+          where: {
+            id: invitation.id,
+            tokenHash,
+            status: "PENDING",
+          },
+          data: {
+            status: "EXPIRED",
+            tokenHash: crypto.randomBytes(32).toString("hex"),
+          },
+        });
+
+        return { expired: true };
+      }
+
+      if (invitation.institute.status !== "ACTIVE") {
+        throw createServiceError(
+          404,
+          "INSTITUTE_NOT_FOUND",
+          "The institute is not available."
+        );
+      }
+
+      const email = invitation.inviteeEmail.toLowerCase().trim();
+
+      const existingUser = await tx.user.findUnique({
+        where: { email },
+        select: { id: true },
+      });
+
+      if (existingUser) {
+        throw createServiceError(
+          409,
+          "ACCOUNT_ALREADY_EXISTS",
+          "An account with this email already exists. Please log in to accept the invitation."
+        );
+      }
+
+      const user = await tx.user.create({
+        data: {
+          email,
+          passwordHash,
+          emailVerifiedAt: now,
+          profile:
+            invitation.inviteeName || invitation.inviteePhone
+              ? {
+                create: {
+                  name: invitation.inviteeName,
+                  phone: invitation.inviteePhone,
+                },
+              }
+              : undefined,
+        },
+        select: {
+          id: true,
+          email: true,
+          emailVerifiedAt: true,
+        },
+      });
+
+      const approvalRequired = invitation.approvalRequired;
+
+      const membership = await tx.instituteMembership.create({
+        data: {
+          instituteId: invitation.instituteId,
+          userId: user.id,
+          role: "INSTITUTE_STUDENT",
+          status: approvalRequired ? "PENDING_APPROVAL" : "ACTIVE",
+          joinedAt: approvalRequired ? null : now,
+        },
+        select: {
+          id: true,
+          instituteId: true,
+          userId: true,
+          role: true,
+          status: true,
+          joinedAt: true,
+          createdAt: true,
+        },
+      });
+
+      const invitationUpdate = await tx.membershipInvitation.updateMany({
+        where: {
+          id: invitation.id,
+          tokenHash,
+          status: "PENDING",
+          expiresAt: { gt: now },
+        },
+        data: {
+          invitedUserId: user.id,
+          acceptedAt: now,
+          status: approvalRequired
+            ? "ACCEPTED_PENDING_APPROVAL"
+            : "APPROVED",
+          tokenHash: crypto.randomBytes(32).toString("hex"),
+        },
+      });
+
+      if (invitationUpdate.count !== 1) {
+        throw createServiceError(
+          409,
+          "INVITATION_ALREADY_PROCESSED",
+          "This invitation has already been processed."
+        );
+      }
+
+      return {
+        expired: false,
+        user,
+        membership,
+        approvalRequired,
+      };
+    });
+  } catch (error) {
+    if (error.code === "P2002") {
+      throw createServiceError(
+        409,
+        "ACCOUNT_ALREADY_EXISTS",
+        "An account with this email already exists. Please log in to accept the invitation."
+      );
+    }
+
+    throw error;
+  }
+
+  if (result.expired) {
+    throw createServiceError(
+      410,
+      "INVITATION_EXPIRED",
+      "This invitation has expired. Please request a new invitation."
+    );
+  }
+
+  return {
+    user: result.user,
+    membership: result.membership,
+    status: result.approvalRequired
+      ? "PENDING_APPROVAL"
+      : "ACTIVE",
+    message: result.approvalRequired
+      ? "Account created successfully. Waiting for Institute Admin approval."
+      : "Account created successfully. You have joined the institute.",
+  };
+}
+
 
 
 async function acceptStudentInvitation({
@@ -952,6 +1152,7 @@ module.exports = {
   listStudentInvitations,
   resendStudentInvitation,
   cancelStudentInvitation,
+  setupStudentAccountFromInvitation,
   acceptStudentInvitation,
   approveStudentInvitation,
   rejectStudentInvitation,

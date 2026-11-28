@@ -1,7 +1,25 @@
-const { createStudentInvitation, createBulkStudentInvitations,listStudentInvitations,resendStudentInvitation,cancelStudentInvitation,acceptStudentInvitation,approveStudentInvitation,rejectStudentInvitation} = require("../services/student-invitation.service");
+
+const bcrypt = require("bcryptjs");
+
+const {
+  createStudentInvitation,
+  createBulkStudentInvitations,
+  listStudentInvitations,
+  resendStudentInvitation,
+  cancelStudentInvitation,
+  acceptStudentInvitation,
+  setupStudentAccountFromInvitation,
+  approveStudentInvitation,
+  rejectStudentInvitation,
+} = require("../services/student-invitation.service");
+
 const {
   createStudentInvitationSchema,
-  createBulkStudentInvitationsSchema,  listStudentInvitationsSchema,invitationIdSchema,acceptStudentInvitationSchema
+  createBulkStudentInvitationsSchema,
+  listStudentInvitationsSchema,
+  invitationIdSchema,
+  acceptStudentInvitationSchema,
+  setupStudentAccountSchema,
 } = require("../validation/student-invitation.validation");
 
 function sendError(res, error) {
@@ -92,7 +110,6 @@ async function createBulkInvitations(req, res, next) {
   }
 }
 
-
 // GET /:instituteId/student-invitations
 async function listInvitations(req, res, next) {
   try {
@@ -132,8 +149,6 @@ async function listInvitations(req, res, next) {
   }
 }
 
-
-
 async function resendInvitation(req, res, next) {
   try {
     const validation = invitationIdSchema.safeParse(req.params);
@@ -169,8 +184,6 @@ async function resendInvitation(req, res, next) {
     return next(error);
   }
 }
-
-
 
 async function cancelInvitation(req, res, next) {
   try {
@@ -208,7 +221,8 @@ async function cancelInvitation(req, res, next) {
   }
 }
 
-
+// POST /student-invitations/accept
+// Existing authenticated acceptance for users who already have accounts.
 async function acceptInvitation(req, res, next) {
   try {
     if (!req.user?.emailVerifiedAt) {
@@ -241,6 +255,44 @@ async function acceptInvitation(req, res, next) {
     });
 
     return res.status(200).json({
+      success: true,
+      message: result.message,
+      data: result,
+    });
+  } catch (error) {
+    if (error.statusCode) {
+      return sendError(res, error);
+    }
+
+    return next(error);
+  }
+}
+
+// POST /student-invitations/setup-account
+// Public account setup for students who do not already have accounts.
+async function setupStudentAccount(req, res, next) {
+  try {
+    const validation = setupStudentAccountSchema.safeParse(req.body);
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        error: {
+          code: "VALIDATION_ERROR",
+          message: "Invalid invitation account setup details.",
+          details: validation.error.issues,
+        },
+      });
+    }
+
+    const passwordHash = await bcrypt.hash(validation.data.password, 12);
+
+    const result = await setupStudentAccountFromInvitation({
+      token: validation.data.token,
+      passwordHash,
+    });
+
+    return res.status(201).json({
       success: true,
       message: result.message,
       data: result,
@@ -310,8 +362,6 @@ async function rejectInvitation(req, res) {
   }
 }
 
-
-
 module.exports = {
   createInvitation,
   createBulkInvitations,
@@ -319,6 +369,7 @@ module.exports = {
   resendInvitation,
   cancelInvitation,
   acceptInvitation,
+  setupStudentAccount,
   approveInvitation,
   rejectInvitation,
 };

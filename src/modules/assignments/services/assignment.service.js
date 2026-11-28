@@ -12,7 +12,9 @@ function createServiceError(message, statusCode, code) {
   return error;
 }
 
-// Verify the user's active membership and permitted institute role.
+const ASSIGNMENT_MANAGER_ROLES = ["TRAINER", "INSTITUTE_ADMIN"];
+const STUDENT_ROLE = ["INSTITUTE_STUDENT"];
+
 async function requireInstituteMembership({
   userId,
   instituteId,
@@ -20,19 +22,11 @@ async function requireInstituteMembership({
   db = prisma,
 }) {
   if (!userId) {
-    throw createServiceError(
-      "Authentication is required.",
-      401,
-      "UNAUTHORIZED"
-    );
+    throw createServiceError("Authentication is required.", 401, "UNAUTHORIZED");
   }
 
   if (!instituteId) {
-    throw createServiceError(
-      "Institute ID is required.",
-      400,
-      "INSTITUTE_ID_REQUIRED"
-    );
+    throw createServiceError("Institute ID is required.", 400, "INSTITUTE_ID_REQUIRED");
   }
 
   const membership = await db.instituteMembership.findFirst({
@@ -66,10 +60,147 @@ async function requireInstituteMembership({
   return membership;
 }
 
-const ASSIGNMENT_MANAGER_ROLES = [
-  "TRAINER",
-  "INSTITUTE_ADMIN",
-];
+// Validate FULL_TEST and MODULE content selections.
+async function validateAssignmentContents(db, contents) {
+  if (!Array.isArray(contents) || contents.length === 0) {
+    throw createServiceError(
+      "At least one assignment content is required.",
+      400,
+      "ASSIGNMENT_CONTENT_REQUIRED"
+    );
+  }
+
+  const positions = contents.map((item) => item.position);
+
+  if (new Set(positions).size !== positions.length) {
+    throw createServiceError(
+      "Assignment content positions must be unique.",
+      400,
+      "DUPLICATE_CONTENT_POSITION"
+    );
+  }
+
+  const seen = new Set();
+
+  for (const item of contents) {
+    if (!item.testVersionId) {
+      throw createServiceError(
+        "Test version is required for every assignment content.",
+        400,
+        "TEST_VERSION_REQUIRED"
+      );
+    }
+
+    const scope = item.scope ?? "FULL_TEST";
+    const moduleId = item.moduleId ?? null;
+
+    if (!["FULL_TEST", "MODULE"].includes(scope)) {
+      throw createServiceError(
+        "Invalid assignment content scope.",
+        400,
+        "INVALID_ASSIGNMENT_CONTENT_SCOPE"
+      );
+    }
+
+    if (scope === "FULL_TEST" && moduleId) {
+      throw createServiceError(
+        "FULL_TEST content cannot have a module ID.",
+        400,
+        "INVALID_ASSIGNMENT_MODULE"
+      );
+    }
+
+    if (scope === "MODULE" && !moduleId) {
+      throw createServiceError(
+        "A module must be selected for MODULE content.",
+        400,
+        "ASSIGNMENT_MODULE_REQUIRED"
+      );
+    }
+
+    const key = `${item.testVersionId}:${scope}:${moduleId || "ALL"}`;
+
+    if (seen.has(key)) {
+      throw createServiceError(
+        "Duplicate assignment content is not allowed.",
+        400,
+        "DUPLICATE_ASSIGNMENT_CONTENT"
+      );
+    }
+
+    seen.add(key);
+  }
+
+  const testVersionIds = [
+    ...new Set(contents.map((item) => item.testVersionId)),
+  ];
+
+  const publishedVersions = await db.testVersion.findMany({
+    where: {
+      id: { in: testVersionIds },
+      status: "PUBLISHED",
+      test: {
+        status: "PUBLISHED",
+        book: { isActive: true },
+      },
+    },
+    select: { id: true },
+  });
+
+  if (publishedVersions.length !== testVersionIds.length) {
+    throw createServiceError(
+      "One or more selected tests are unavailable.",
+      400,
+      "INVALID_ASSIGNMENT_TEST"
+    );
+  }
+
+  const moduleSelections = contents.filter(
+    (item) => (item.scope ?? "FULL_TEST") === "MODULE"
+  );
+
+  if (moduleSelections.length > 0) {
+    const moduleIds = [
+      ...new Set(moduleSelections.map((item) => item.moduleId)),
+    ];
+
+    const modules = await db.testModule.findMany({
+      where: {
+        id: { in: moduleIds },
+        testVersionId: { in: testVersionIds },
+      },
+      select: {
+        id: true,
+        testVersionId: true,
+      },
+    });
+
+    const moduleMap = new Map(
+      modules.map((module) => [
+        `${module.testVersionId}:${module.id}`,
+        true,
+      ])
+    );
+
+    for (const item of moduleSelections) {
+      if (!moduleMap.has(`${item.testVersionId}:${item.moduleId}`)) {
+        throw createServiceError(
+          "One or more selected modules do not belong to their test version.",
+          400,
+          "INVALID_ASSIGNMENT_MODULE"
+        );
+      }
+    }
+  }
+
+  return contents.map((item) => ({
+    testVersionId: item.testVersionId,
+    scope: item.scope ?? "FULL_TEST",
+    moduleId: item.moduleId ?? null,
+    position: item.position,
+    instructions: item.instructions ?? null,
+  }));
+}
 
 async function createAssignment({
   userId,
@@ -87,14 +218,6 @@ async function createAssignment({
     allowedRoles: ASSIGNMENT_MANAGER_ROLES,
   });
 
-  if (!Array.isArray(contents) || contents.length === 0) {
-    throw createServiceError(
-      "At least one test must be added to the assignment.",
-      400,
-      "ASSIGNMENT_CONTENT_REQUIRED"
-    );
-  }
-
   const uniqueUserIds = [...new Set(directUserIds)];
   const uniqueBatchIds = [...new Set(batchIds)];
 
@@ -106,53 +229,15 @@ async function createAssignment({
     );
   }
 
-  const positions = contents.map((item) => item.position);
-
-  if (new Set(positions).size !== positions.length) {
-    throw createServiceError(
-      "Assignment content positions must be unique.",
-      400,
-      "DUPLICATE_CONTENT_POSITION"
-    );
-  }
-
   const normalizedDueAt = dueAt ? new Date(dueAt) : null;
 
   if (normalizedDueAt && Number.isNaN(normalizedDueAt.getTime())) {
-    throw createServiceError(
-      "Invalid assignment due date.",
-      400,
-      "INVALID_DUE_DATE"
-    );
+    throw createServiceError("Invalid assignment due date.", 400, "INVALID_DUE_DATE");
   }
 
   return prisma.$transaction(async (tx) => {
-    // Confirm every selected test version belongs to published content.
-    const testVersionIds = [
-      ...new Set(contents.map((item) => item.testVersionId)),
-    ];
+    const normalizedContents = await validateAssignmentContents(tx, contents);
 
-    const publishedVersions = await tx.testVersion.findMany({
-      where: {
-        id: { in: testVersionIds },
-        status: "PUBLISHED",
-        test: {
-          status: "PUBLISHED",
-          book: { isActive: true },
-        },
-      },
-      select: { id: true },
-    });
-
-    if (publishedVersions.length !== testVersionIds.length) {
-      throw createServiceError(
-        "One or more selected tests are unavailable.",
-        400,
-        "INVALID_ASSIGNMENT_TEST"
-      );
-    }
-
-    // Validate direct recipients against active institute memberships.
     if (uniqueUserIds.length > 0) {
       const studentMemberships = await tx.instituteMembership.findMany({
         where: {
@@ -177,7 +262,6 @@ async function createAssignment({
       }
     }
 
-    // Validate that every selected batch belongs to this institute.
     if (uniqueBatchIds.length > 0) {
       const batches = await tx.batch.findMany({
         where: {
@@ -204,19 +288,11 @@ async function createAssignment({
         instructions: instructions ?? null,
         dueAt: normalizedDueAt,
         status: "DRAFT",
-
         contents: {
-          create: contents.map((item) => ({
-            testVersionId: item.testVersionId,
-            position: item.position,
-            instructions: item.instructions ?? null,
-          })),
+          create: normalizedContents,
         },
-
         batchTargets: {
-          create: uniqueBatchIds.map((batchId) => ({
-            batchId,
-          })),
+          create: uniqueBatchIds.map((batchId) => ({ batchId })),
         },
       },
       select: {
@@ -233,19 +309,18 @@ async function createAssignment({
           select: {
             id: true,
             testVersionId: true,
+            scope: true,
+            moduleId: true,
             position: true,
             instructions: true,
           },
         },
         batchTargets: {
-          select: {
-            batchId: true,
-          },
+          select: { batchId: true },
         },
       },
     });
 
-    // Direct recipients are stored as targets when the draft is created.
     if (uniqueUserIds.length > 0) {
       await tx.assignmentTarget.createMany({
         data: uniqueUserIds.map((studentId) => ({
@@ -259,8 +334,6 @@ async function createAssignment({
     return assignment;
   });
 }
-
-
 
 async function listAssignments({
   userId,
@@ -282,12 +355,7 @@ async function listAssignments({
     instituteId,
     ...(status ? { status } : {}),
     ...(search
-      ? {
-          title: {
-            contains: search,
-            mode: "insensitive",
-          },
-        }
+      ? { title: { contains: search, mode: "insensitive" } }
       : {}),
   };
 
@@ -296,10 +364,7 @@ async function listAssignments({
       where,
       skip,
       take: limit,
-      orderBy: [
-        { createdAt: "desc" },
-        { id: "desc" },
-      ],
+      orderBy: [{ createdAt: "desc" }, { id: "desc" }],
       select: {
         id: true,
         title: true,
@@ -312,11 +377,7 @@ async function listAssignments({
           select: {
             id: true,
             email: true,
-            profile: {
-              select: {
-                name: true,
-              },
-            },
+            profile: { select: { name: true } },
           },
         },
         _count: {
@@ -327,7 +388,6 @@ async function listAssignments({
         },
       },
     }),
-
     prisma.assignment.count({ where }),
   ]);
 
@@ -342,12 +402,7 @@ async function listAssignments({
   };
 }
 
-
-async function getAssignmentById({
-  userId,
-  instituteId,
-  assignmentId,
-}) {
+async function getAssignmentById({ userId, instituteId, assignmentId }) {
   await requireInstituteMembership({
     userId,
     instituteId,
@@ -355,10 +410,7 @@ async function getAssignmentById({
   });
 
   const assignment = await prisma.assignment.findFirst({
-    where: {
-      id: assignmentId,
-      instituteId,
-    },
+    where: { id: assignmentId, instituteId },
     select: {
       id: true,
       instituteId: true,
@@ -371,42 +423,31 @@ async function getAssignmentById({
       recipientSnapshotAt: true,
       createdAt: true,
       updatedAt: true,
-
       createdBy: {
         select: {
           id: true,
           email: true,
-          profile: {
-            select: {
-              name: true,
-            },
-          },
+          profile: { select: { name: true } },
         },
       },
-
       contents: {
         orderBy: { position: "asc" },
         select: {
           id: true,
           testVersionId: true,
+          scope: true,
+          moduleId: true,
           position: true,
           instructions: true,
         },
       },
-
       batchTargets: {
         select: {
           id: true,
           batchId: true,
-          batch: {
-            select: {
-              id: true,
-              name: true,
-            },
-          },
+          batch: { select: { id: true, name: true } },
         },
       },
-
       targets: {
         orderBy: { assignedAt: "desc" },
         select: {
@@ -422,11 +463,7 @@ async function getAssignmentById({
             select: {
               id: true,
               email: true,
-              profile: {
-                select: {
-                  name: true,
-                },
-              },
+              profile: { select: { name: true } },
             },
           },
         },
@@ -435,23 +472,13 @@ async function getAssignmentById({
   });
 
   if (!assignment) {
-    throw createServiceError(
-      "Assignment not found.",
-      404,
-      "ASSIGNMENT_NOT_FOUND"
-    );
+    throw createServiceError("Assignment not found.", 404, "ASSIGNMENT_NOT_FOUND");
   }
 
   return assignment;
 }
 
-
-
-async function publishAssignment({
-  userId,
-  instituteId,
-  assignmentId,
-}) {
+async function publishAssignment({ userId, instituteId, assignmentId }) {
   await requireInstituteMembership({
     userId,
     instituteId,
@@ -461,20 +488,13 @@ async function publishAssignment({
   return prisma.$transaction(
     async (tx) => {
       const assignment = await tx.assignment.findFirst({
-        where: {
-          id: assignmentId,
-          instituteId,
-        },
+        where: { id: assignmentId, instituteId },
         select: {
           id: true,
           status: true,
           dueAt: true,
-          contents: {
-            select: { id: true },
-          },
-          batchTargets: {
-            select: { batchId: true },
-          },
+          contents: { select: { id: true } },
+          batchTargets: { select: { batchId: true } },
           targets: {
             where: { source: "DIRECT" },
             select: { userId: true },
@@ -483,11 +503,7 @@ async function publishAssignment({
       });
 
       if (!assignment) {
-        throw createServiceError(
-          "Assignment not found.",
-          404,
-          "ASSIGNMENT_NOT_FOUND"
-        );
+        throw createServiceError("Assignment not found.", 404, "ASSIGNMENT_NOT_FOUND");
       }
 
       if (assignment.status !== "DRAFT") {
@@ -500,16 +516,13 @@ async function publishAssignment({
 
       if (assignment.contents.length === 0) {
         throw createServiceError(
-          "Assignment must contain at least one test.",
+          "Assignment must contain at least one content.",
           400,
           "ASSIGNMENT_CONTENT_REQUIRED"
         );
       }
 
-      if (
-        assignment.dueAt &&
-        assignment.dueAt <= new Date()
-      ) {
+      if (assignment.dueAt && assignment.dueAt <= new Date()) {
         throw createServiceError(
           "Assignment due date must be in the future.",
           400,
@@ -517,33 +530,23 @@ async function publishAssignment({
         );
       }
 
-      const batchIds = assignment.batchTargets.map(
-        (item) => item.batchId
-      );
+      const batchIds = assignment.batchTargets.map((item) => item.batchId);
 
-      // Collect students currently belonging to selected batches.
       const batchMembers = batchIds.length
         ? await tx.batchMember.findMany({
             where: {
               batchId: { in: batchIds },
               batch: { instituteId },
             },
-            select: {
-              batchId: true,
-              userId: true,
-            },
+            select: { batchId: true, userId: true },
           })
         : [];
 
-      const directUserIds = assignment.targets.map(
-        (target) => target.userId
-      );
-
       const recipientMap = new Map();
 
-      for (const userId of directUserIds) {
-        recipientMap.set(userId, {
-          userId,
+      for (const target of assignment.targets) {
+        recipientMap.set(target.userId, {
+          userId: target.userId,
           source: "DIRECT",
           sourceBatchId: null,
         });
@@ -569,32 +572,26 @@ async function publishAssignment({
         );
       }
 
-      // Only active institute students can receive assignments.
-      const eligibleMemberships =
-        await tx.instituteMembership.findMany({
-          where: {
-            instituteId,
-            userId: {
-              in: recipients.map((recipient) => recipient.userId),
-            },
-            role: "INSTITUTE_STUDENT",
-            status: "ACTIVE",
-            user: {
-              isActive: true,
-              emailVerifiedAt: { not: null },
-            },
+      const eligibleMemberships = await tx.instituteMembership.findMany({
+        where: {
+          instituteId,
+          userId: { in: recipients.map((item) => item.userId) },
+          role: "INSTITUTE_STUDENT",
+          status: "ACTIVE",
+          user: {
+            isActive: true,
+            emailVerifiedAt: { not: null },
           },
-          select: {
-            userId: true,
-          },
-        });
+        },
+        select: { userId: true },
+      });
 
-      const eligibleUserIds = new Set(
-        eligibleMemberships.map((membership) => membership.userId)
+      const eligibleIds = new Set(
+        eligibleMemberships.map((item) => item.userId)
       );
 
       const eligibleRecipients = recipients.filter(
-        (recipient) => eligibleUserIds.has(recipient.userId)
+        (item) => eligibleIds.has(item.userId)
       );
 
       if (eligibleRecipients.length === 0) {
@@ -618,11 +615,7 @@ async function publishAssignment({
       const publishedAt = new Date();
 
       const updated = await tx.assignment.updateMany({
-        where: {
-          id: assignmentId,
-          instituteId,
-          status: "DRAFT",
-        },
+        where: { id: assignmentId, instituteId, status: "DRAFT" },
         data: {
           status: "PUBLISHED",
           publishedAt,
@@ -645,18 +638,11 @@ async function publishAssignment({
         recipientCount: eligibleRecipients.length,
       };
     },
-    {
-      isolationLevel: "Serializable",
-    }
+    { isolationLevel: "Serializable" }
   );
 }
 
-
-async function closeAssignment({
-  userId,
-  instituteId,
-  assignmentId,
-}) {
+async function closeAssignment({ userId, instituteId, assignmentId }) {
   await requireInstituteMembership({
     userId,
     instituteId,
@@ -664,22 +650,12 @@ async function closeAssignment({
   });
 
   const assignment = await prisma.assignment.findFirst({
-    where: {
-      id: assignmentId,
-      instituteId,
-    },
-    select: {
-      id: true,
-      status: true,
-    },
+    where: { id: assignmentId, instituteId },
+    select: { id: true, status: true },
   });
 
   if (!assignment) {
-    throw createServiceError(
-      "Assignment not found.",
-      404,
-      "ASSIGNMENT_NOT_FOUND"
-    );
+    throw createServiceError("Assignment not found.", 404, "ASSIGNMENT_NOT_FOUND");
   }
 
   if (assignment.status !== "PUBLISHED") {
@@ -691,14 +667,8 @@ async function closeAssignment({
   }
 
   const result = await prisma.assignment.updateMany({
-    where: {
-      id: assignmentId,
-      instituteId,
-      status: "PUBLISHED",
-    },
-    data: {
-      status: "CLOSED",
-    },
+    where: { id: assignmentId, instituteId, status: "PUBLISHED" },
+    data: { status: "CLOSED" },
   });
 
   if (result.count !== 1) {
@@ -709,12 +679,8 @@ async function closeAssignment({
     );
   }
 
-  return {
-    assignmentId,
-    status: "CLOSED",
-  };
+  return { assignmentId, status: "CLOSED" };
 }
-
 
 async function listAssignmentTargets({
   userId,
@@ -731,37 +697,23 @@ async function listAssignmentTargets({
   });
 
   const assignment = await prisma.assignment.findFirst({
-    where: {
-      id: assignmentId,
-      instituteId,
-    },
+    where: { id: assignmentId, instituteId },
     select: { id: true },
   });
 
   if (!assignment) {
-    throw createServiceError(
-      "Assignment not found.",
-      404,
-      "ASSIGNMENT_NOT_FOUND"
-    );
+    throw createServiceError("Assignment not found.", 404, "ASSIGNMENT_NOT_FOUND");
   }
 
   const skip = (page - 1) * limit;
-
-  const where = {
-    assignmentId,
-    ...(status ? { status } : {}),
-  };
+  const where = { assignmentId, ...(status ? { status } : {}) };
 
   const [targets, total] = await prisma.$transaction([
     prisma.assignmentTarget.findMany({
       where,
       skip,
       take: limit,
-      orderBy: [
-        { assignedAt: "desc" },
-        { id: "desc" },
-      ],
+      orderBy: [{ assignedAt: "desc" }, { id: "desc" }],
       select: {
         id: true,
         userId: true,
@@ -775,18 +727,14 @@ async function listAssignmentTargets({
           select: {
             id: true,
             email: true,
-            profile: {
-              select: {
-                name: true,
-              },
-            },
+            profile: { select: { name: true } },
           },
         },
         completions: {
           orderBy: { createdAt: "desc" },
-          take: 1,
           select: {
             id: true,
+            assignmentContentId: true,
             attemptId: true,
             progress: true,
             startedAt: true,
@@ -796,7 +744,6 @@ async function listAssignmentTargets({
         },
       },
     }),
-
     prisma.assignmentTarget.count({ where }),
   ]);
 
@@ -811,8 +758,6 @@ async function listAssignmentTargets({
   };
 }
 
-
-
 async function listMyAssignments({
   userId,
   instituteId,
@@ -823,7 +768,7 @@ async function listMyAssignments({
   await requireInstituteMembership({
     userId,
     instituteId,
-    allowedRoles: ["INSTITUTE_STUDENT"],
+    allowedRoles: STUDENT_ROLE,
   });
 
   const skip = (page - 1) * limit;
@@ -842,10 +787,7 @@ async function listMyAssignments({
       where,
       skip,
       take: limit,
-      orderBy: [
-        { assignedAt: "desc" },
-        { id: "desc" },
-      ],
+      orderBy: [{ assignedAt: "desc" }, { id: "desc" }],
       select: {
         id: true,
         status: true,
@@ -867,15 +809,18 @@ async function listMyAssignments({
                 position: true,
                 instructions: true,
                 testVersionId: true,
+                scope: true,
+                moduleId: true,
               },
             },
           },
         },
         completions: {
           orderBy: { createdAt: "desc" },
-          take: 1,
           select: {
             id: true,
+            assignmentContentId: true,
+            attemptId: true,
             progress: true,
             startedAt: true,
             completedAt: true,
@@ -883,7 +828,6 @@ async function listMyAssignments({
         },
       },
     }),
-
     prisma.assignmentTarget.count({ where }),
   ]);
 
@@ -898,16 +842,11 @@ async function listMyAssignments({
   };
 }
 
-
-async function getMyAssignmentById({
-  userId,
-  instituteId,
-  assignmentId,
-}) {
+async function getMyAssignmentById({ userId, instituteId, assignmentId }) {
   await requireInstituteMembership({
     userId,
     instituteId,
-    allowedRoles: ["INSTITUTE_STUDENT"],
+    allowedRoles: STUDENT_ROLE,
   });
 
   const target = await prisma.assignmentTarget.findFirst({
@@ -940,15 +879,17 @@ async function getMyAssignmentById({
               position: true,
               instructions: true,
               testVersionId: true,
+              scope: true,
+              moduleId: true,
             },
           },
         },
       },
       completions: {
         orderBy: { createdAt: "desc" },
-        take: 1,
         select: {
           id: true,
+          assignmentContentId: true,
           attemptId: true,
           progress: true,
           startedAt: true,
@@ -959,19 +900,11 @@ async function getMyAssignmentById({
   });
 
   if (!target) {
-    throw createServiceError(
-      "Assignment not found.",
-      404,
-      "ASSIGNMENT_NOT_FOUND"
-    );
+    throw createServiceError("Assignment not found.", 404, "ASSIGNMENT_NOT_FOUND");
   }
 
   return target;
 }
-
-
-
-
 
 async function startAssignmentAttempt({
   userId,
@@ -982,7 +915,7 @@ async function startAssignmentAttempt({
   await requireInstituteMembership({
     userId,
     instituteId,
-    allowedRoles: ["INSTITUTE_STUDENT"],
+    allowedRoles: STUDENT_ROLE,
   });
 
   const target = await prisma.assignmentTarget.findFirst({
@@ -1003,7 +936,10 @@ async function startAssignmentAttempt({
           contents: {
             where: { id: contentId },
             select: {
+              id: true,
               testVersionId: true,
+              scope: true,
+              moduleId: true,
             },
           },
         },
@@ -1012,16 +948,10 @@ async function startAssignmentAttempt({
   });
 
   if (!target) {
-    throw createServiceError(
-      "Assignment not found.",
-      404,
-      "ASSIGNMENT_NOT_FOUND"
-    );
+    throw createServiceError("Assignment not found.", 404, "ASSIGNMENT_NOT_FOUND");
   }
 
-  if (target.status === "COMPLETED" ||
-      target.status === "EXCUSED" ||
-      target.status === "OVERDUE") {
+  if (["COMPLETED", "EXCUSED", "OVERDUE"].includes(target.status)) {
     throw createServiceError(
       "This assignment cannot be started.",
       409,
@@ -1029,8 +959,7 @@ async function startAssignmentAttempt({
     );
   }
 
-  if (target.assignment.dueAt &&
-      new Date() >= target.assignment.dueAt) {
+  if (target.assignment.dueAt && new Date() >= target.assignment.dueAt) {
     throw createServiceError(
       "The assignment deadline has passed.",
       409,
@@ -1048,22 +977,30 @@ async function startAssignmentAttempt({
     );
   }
 
+  const scope = content.scope ?? "FULL_TEST";
+
   const attempt = await startAttempt({
     userId,
     testVersionId: content.testVersionId,
-    usageType: "FULL_MOCK",
+    usageType: scope === "MODULE" ? "PRACTICE" : "FULL_MOCK",
+    ...(scope === "MODULE" ? { moduleId: content.moduleId } : {}),
+    source: "ASSIGNMENT",
   });
+
+  const now = new Date();
 
   const completion = await prisma.assignmentCompletion.create({
     data: {
       assignmentTargetId: target.id,
+      assignmentContentId: content.id,
       attemptId: attempt.id,
       progress: 0,
-      startedAt: new Date(),
+      startedAt: now,
     },
     select: {
       id: true,
       assignmentTargetId: true,
+      assignmentContentId: true,
       attemptId: true,
       progress: true,
       startedAt: true,
@@ -1074,16 +1011,12 @@ async function startAssignmentAttempt({
     where: { id: target.id },
     data: {
       status: "IN_PROGRESS",
-      startedAt: new Date(),
+      startedAt: now,
     },
   });
 
-  return {
-    completion,
-    attempt,
-  };
+  return { completion, attempt };
 }
-
 
 async function submitAssignmentAttempt({
   userId,
@@ -1094,23 +1027,23 @@ async function submitAssignmentAttempt({
   await requireInstituteMembership({
     userId,
     instituteId,
-    allowedRoles: ["INSTITUTE_STUDENT"],
+    allowedRoles: STUDENT_ROLE,
   });
 
   const completion = await prisma.assignmentCompletion.findFirst({
     where: {
       id: completionId,
+      assignmentContentId: { not: null },
       assignmentTarget: {
         userId,
         assignmentId,
-        assignment: {
-          instituteId,
-        },
+        assignment: { instituteId },
       },
     },
     select: {
       id: true,
       attemptId: true,
+      assignmentContentId: true,
       completedAt: true,
       assignmentTargetId: true,
     },
@@ -1139,20 +1072,46 @@ async function submitAssignmentAttempt({
 
   const now = new Date();
 
+  // Store the submission response as a JSON snapshot.
+  const resultSnapshot = result === undefined
+    ? undefined
+    : JSON.parse(JSON.stringify(result));
+
   await prisma.$transaction(async (tx) => {
     await tx.assignmentCompletion.update({
       where: { id: completion.id },
       data: {
         progress: 100,
         completedAt: now,
+        ...(resultSnapshot !== undefined ? { resultSnapshot } : {}),
       },
     });
+
+    // A content is considered complete if at least one of its attempts
+    // has a completedAt timestamp.
+    const [totalContents, completedContents] = await Promise.all([
+      tx.assignmentContent.count({
+        where: { assignmentId },
+      }),
+      tx.assignmentCompletion.findMany({
+        where: {
+          assignmentTargetId: completion.assignmentTargetId,
+          completedAt: { not: null },
+          assignmentContentId: { not: null },
+        },
+        distinct: ["assignmentContentId"],
+        select: { assignmentContentId: true },
+      }),
+    ]);
+
+    const isAssignmentCompleted =
+      totalContents > 0 && completedContents.length >= totalContents;
 
     await tx.assignmentTarget.update({
       where: { id: completion.assignmentTargetId },
       data: {
-        status: "COMPLETED",
-        completedAt: now,
+        status: isAssignmentCompleted ? "COMPLETED" : "IN_PROGRESS",
+        completedAt: isAssignmentCompleted ? now : null,
       },
     });
   });
@@ -1160,17 +1119,13 @@ async function submitAssignmentAttempt({
   return {
     completionId: completion.id,
     assignmentId,
-    status: "COMPLETED",
+    assignmentContentId: completion.assignmentContentId,
+    status: "SUBMITTED",
     submittedAttempt: result,
   };
 }
 
-
-async function cancelAssignment({
-  userId,
-  instituteId,
-  assignmentId,
-}) {
+async function cancelAssignment({ userId, instituteId, assignmentId }) {
   await requireInstituteMembership({
     userId,
     instituteId,
@@ -1178,22 +1133,12 @@ async function cancelAssignment({
   });
 
   const assignment = await prisma.assignment.findFirst({
-    where: {
-      id: assignmentId,
-      instituteId,
-    },
-    select: {
-      id: true,
-      status: true,
-    },
+    where: { id: assignmentId, instituteId },
+    select: { id: true, status: true },
   });
 
   if (!assignment) {
-    throw createServiceError(
-      "Assignment not found.",
-      404,
-      "ASSIGNMENT_NOT_FOUND"
-    );
+    throw createServiceError("Assignment not found.", 404, "ASSIGNMENT_NOT_FOUND");
   }
 
   if (!["DRAFT", "PUBLISHED"].includes(assignment.status)) {
@@ -1210,9 +1155,7 @@ async function cancelAssignment({
       instituteId,
       status: assignment.status,
     },
-    data: {
-      status: "CANCELLED",
-    },
+    data: { status: "CANCELLED" },
   });
 
   if (updated.count !== 1) {
@@ -1223,13 +1166,8 @@ async function cancelAssignment({
     );
   }
 
-  return {
-    assignmentId,
-    status: "CANCELLED",
-  };
+  return { assignmentId, status: "CANCELLED" };
 }
-
-
 
 async function updateAssignment({
   userId,
@@ -1264,51 +1202,17 @@ async function updateAssignment({
     normalizedDueAt instanceof Date &&
     Number.isNaN(normalizedDueAt.getTime())
   ) {
-    throw createServiceError(
-      "Invalid assignment due date.",
-      400,
-      "INVALID_DUE_DATE"
-    );
-  }
-
-  if (contents !== undefined) {
-    if (!Array.isArray(contents) || contents.length === 0) {
-      throw createServiceError(
-        "At least one assignment content is required.",
-        400,
-        "ASSIGNMENT_CONTENT_REQUIRED"
-      );
-    }
-
-    const positions = contents.map((item) => item.position);
-
-    if (new Set(positions).size !== positions.length) {
-      throw createServiceError(
-        "Content positions must be unique.",
-        400,
-        "DUPLICATE_CONTENT_POSITION"
-      );
-    }
+    throw createServiceError("Invalid assignment due date.", 400, "INVALID_DUE_DATE");
   }
 
   return prisma.$transaction(async (tx) => {
     const assignment = await tx.assignment.findFirst({
-      where: {
-        id: assignmentId,
-        instituteId,
-      },
-      select: {
-        id: true,
-        status: true,
-      },
+      where: { id: assignmentId, instituteId },
+      select: { id: true, status: true },
     });
 
     if (!assignment) {
-      throw createServiceError(
-        "Assignment not found.",
-        404,
-        "ASSIGNMENT_NOT_FOUND"
-      );
+      throw createServiceError("Assignment not found.", 404, "ASSIGNMENT_NOT_FOUND");
     }
 
     if (assignment.status !== "DRAFT") {
@@ -1322,48 +1226,33 @@ async function updateAssignment({
     const updateData = {};
 
     if (title !== undefined) updateData.title = title;
-    if (instructions !== undefined) {
-      updateData.instructions = instructions;
-    }
-    if (dueAt !== undefined) {
-      updateData.dueAt = normalizedDueAt;
-    }
+    if (instructions !== undefined) updateData.instructions = instructions;
+    if (dueAt !== undefined) updateData.dueAt = normalizedDueAt;
 
     if (contents !== undefined) {
-      const testVersionIds = [
-        ...new Set(contents.map((item) => item.testVersionId)),
-      ];
+      const normalizedContents = await validateAssignmentContents(tx, contents);
 
-      const validVersions = await tx.testVersion.findMany({
+      // Do not replace content if completion history exists.
+      const existingCompletionCount = await tx.assignmentCompletion.count({
         where: {
-          id: { in: testVersionIds },
-          status: "PUBLISHED",
-          test: {
-            status: "PUBLISHED",
-            book: { isActive: true },
-          },
+          assignmentTarget: { assignmentId },
         },
-        select: { id: true },
       });
 
-      if (validVersions.length !== testVersionIds.length) {
+      if (existingCompletionCount > 0) {
         throw createServiceError(
-          "One or more test versions are unavailable.",
-          400,
-          "INVALID_ASSIGNMENT_TEST"
+          "Assignment content cannot be replaced after completion records exist.",
+          409,
+          "ASSIGNMENT_HAS_COMPLETION_HISTORY"
         );
       }
 
-      await tx.assignmentContent.deleteMany({
-        where: { assignmentId },
-      });
+      await tx.assignmentContent.deleteMany({ where: { assignmentId } });
 
       await tx.assignmentContent.createMany({
-        data: contents.map((item) => ({
+        data: normalizedContents.map((item) => ({
           assignmentId,
-          testVersionId: item.testVersionId,
-          position: item.position,
-          instructions: item.instructions ?? null,
+          ...item,
         })),
       });
     }
@@ -1394,10 +1283,7 @@ async function updateAssignment({
       }
 
       await tx.assignmentTarget.deleteMany({
-        where: {
-          assignmentId,
-          source: "DIRECT",
-        },
+        where: { assignmentId, source: "DIRECT" },
       });
 
       if (normalizedUserIds.length > 0) {
@@ -1450,9 +1336,7 @@ async function updateAssignment({
         tx.assignmentTarget.count({
           where: { assignmentId, source: "DIRECT" },
         }),
-        tx.assignmentBatchTarget.count({
-          where: { assignmentId },
-        }),
+        tx.assignmentBatchTarget.count({ where: { assignmentId } }),
       ]);
 
       if (directCount === 0 && batchCount === 0) {
@@ -1465,11 +1349,7 @@ async function updateAssignment({
     }
 
     const updated = await tx.assignment.updateMany({
-      where: {
-        id: assignmentId,
-        instituteId,
-        status: "DRAFT",
-      },
+      where: { id: assignmentId, instituteId, status: "DRAFT" },
       data: updateData,
     });
 
@@ -1490,16 +1370,23 @@ async function updateAssignment({
         status: true,
         dueAt: true,
         updatedAt: true,
+        contents: {
+          orderBy: { position: "asc" },
+          select: {
+            id: true,
+            testVersionId: true,
+            scope: true,
+            moduleId: true,
+            position: true,
+            instructions: true,
+          },
+        },
       },
     });
   });
 }
 
-async function deleteAssignment({
-  userId,
-  instituteId,
-  assignmentId,
-}) {
+async function deleteAssignment({ userId, instituteId, assignmentId }) {
   await requireInstituteMembership({
     userId,
     instituteId,
@@ -1508,22 +1395,12 @@ async function deleteAssignment({
 
   return prisma.$transaction(async (tx) => {
     const assignment = await tx.assignment.findFirst({
-      where: {
-        id: assignmentId,
-        instituteId,
-      },
-      select: {
-        id: true,
-        status: true,
-      },
+      where: { id: assignmentId, instituteId },
+      select: { id: true, status: true },
     });
 
     if (!assignment) {
-      throw createServiceError(
-        "Assignment not found.",
-        404,
-        "ASSIGNMENT_NOT_FOUND"
-      );
+      throw createServiceError("Assignment not found.", 404, "ASSIGNMENT_NOT_FOUND");
     }
 
     if (assignment.status !== "DRAFT") {
@@ -1534,13 +1411,8 @@ async function deleteAssignment({
       );
     }
 
-    // Draft assignments must not have student attempts.
     const completionCount = await tx.assignmentCompletion.count({
-      where: {
-        assignmentTarget: {
-          assignmentId,
-        },
-      },
+      where: { assignmentTarget: { assignmentId } },
     });
 
     if (completionCount > 0) {
@@ -1551,35 +1423,16 @@ async function deleteAssignment({
       );
     }
 
-    await tx.assignmentTarget.deleteMany({
-      where: { assignmentId },
-    });
+    await tx.assignmentTarget.deleteMany({ where: { assignmentId } });
+    await tx.assignmentBatchTarget.deleteMany({ where: { assignmentId } });
+    await tx.assignmentContent.deleteMany({ where: { assignmentId } });
+    await tx.assignment.delete({ where: { id: assignmentId } });
 
-    await tx.assignmentBatchTarget.deleteMany({
-      where: { assignmentId },
-    });
-
-    await tx.assignmentContent.deleteMany({
-      where: { assignmentId },
-    });
-
-    await tx.assignment.delete({
-      where: { id: assignmentId },
-    });
-
-    return {
-      assignmentId,
-      status: "DELETED",
-    };
+    return { assignmentId, status: "DELETED" };
   });
 }
 
-
-async function getAssignmentProgress({
-  userId,
-  instituteId,
-  assignmentId,
-}) {
+async function getAssignmentProgress({ userId, instituteId, assignmentId }) {
   await requireInstituteMembership({
     userId,
     instituteId,
@@ -1587,40 +1440,25 @@ async function getAssignmentProgress({
   });
 
   const assignment = await prisma.assignment.findFirst({
-    where: {
-      id: assignmentId,
-      instituteId,
-    },
+    where: { id: assignmentId, instituteId },
     select: {
       id: true,
       title: true,
       status: true,
       dueAt: true,
       publishedAt: true,
-      _count: {
-        select: {
-          targets: true,
-        },
-      },
+      _count: { select: { targets: true } },
     },
   });
 
   if (!assignment) {
-    throw createServiceError(
-      "Assignment not found.",
-      404,
-      "ASSIGNMENT_NOT_FOUND"
-    );
+    throw createServiceError("Assignment not found.", 404, "ASSIGNMENT_NOT_FOUND");
   }
 
   const groupedTargets = await prisma.assignmentTarget.groupBy({
     by: ["status"],
-    where: {
-      assignmentId,
-    },
-    _count: {
-      id: true,
-    },
+    where: { assignmentId },
+    _count: { id: true },
   });
 
   const totalStudents = assignment._count.targets;
@@ -1644,14 +1482,8 @@ async function getAssignmentProgress({
     : 0;
 
   const completionProgress = await prisma.assignmentCompletion.aggregate({
-    where: {
-      assignmentTarget: {
-        assignmentId,
-      },
-    },
-    _avg: {
-      progress: true,
-    },
+    where: { assignmentTarget: { assignmentId } },
+    _avg: { progress: true },
   });
 
   return {
@@ -1674,7 +1506,6 @@ async function getAssignmentProgress({
   };
 }
 
-
 async function getAssignmentSubmissions({
   userId,
   instituteId,
@@ -1689,23 +1520,12 @@ async function getAssignmentSubmissions({
   });
 
   const assignment = await prisma.assignment.findFirst({
-    where: {
-      id: assignmentId,
-      instituteId,
-    },
-    select: {
-      id: true,
-      title: true,
-      status: true,
-    },
+    where: { id: assignmentId, instituteId },
+    select: { id: true, title: true, status: true },
   });
 
   if (!assignment) {
-    throw createServiceError(
-      "Assignment not found.",
-      404,
-      "ASSIGNMENT_NOT_FOUND"
-    );
+    throw createServiceError("Assignment not found.", 404, "ASSIGNMENT_NOT_FOUND");
   }
 
   const skip = (page - 1) * limit;
@@ -1725,10 +1545,7 @@ async function getAssignmentSubmissions({
       where,
       skip,
       take: limit,
-      orderBy: [
-        { completedAt: "desc" },
-        { id: "desc" },
-      ],
+      orderBy: [{ completedAt: "desc" }, { id: "desc" }],
       select: {
         id: true,
         userId: true,
@@ -1740,11 +1557,7 @@ async function getAssignmentSubmissions({
           select: {
             id: true,
             email: true,
-            profile: {
-              select: {
-                name: true,
-              },
-            },
+            profile: { select: { name: true } },
           },
         },
         completions: {
@@ -1755,6 +1568,7 @@ async function getAssignmentSubmissions({
           orderBy: { completedAt: "desc" },
           select: {
             id: true,
+            assignmentContentId: true,
             attemptId: true,
             progress: true,
             resultSnapshot: true,
@@ -1764,7 +1578,6 @@ async function getAssignmentSubmissions({
         },
       },
     }),
-
     prisma.assignmentTarget.count({ where }),
   ]);
 
@@ -1779,7 +1592,6 @@ async function getAssignmentSubmissions({
     },
   };
 }
-
 
 module.exports = {
   createAssignment,

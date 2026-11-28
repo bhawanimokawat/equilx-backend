@@ -58,7 +58,6 @@ const {
   getQuestionById,
   updateQuestion,
   createAnswerKey,
-  answerKeyIdParamSchema,
   getAnswerKeyById,
   updateAnswerKey,
   createBandConversion,
@@ -67,7 +66,23 @@ const {
   bulkImportTest,
   validateTestVersion,
   publishTestVersion,
+  listTestModulesByVersionId,
+  listTestPartsByModuleId,
+  listQuestionGroupsByPartId,
+  listQuestionsByPartId,
+  getAnswerKeyByQuestionId,
+  listBandConversionsByVersionId,
+  deleteTestVersion,
+  deleteTestModule,
+  deleteTestPart,
+  deleteQuestionGroup,
+  deleteQuestion,
+  deleteAnswerKeyByQuestionId,
+  deleteBandConversion,
+
 } = require("../services/cms.service");
+const { success } = require("zod");
+const { tr } = require("zod/v4/locales");
 
 
 function sendError(res, status, code, message) {
@@ -1479,6 +1494,207 @@ async function publishTestVersionHandler(req, res, next) {
     return next(error);
   }
 }
+
+
+
+async function listTestModulesByVersionIdHandler(req, res, next) {
+  try {
+    const modules = await listTestModulesByVersionId(
+      req.params.versionId
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Test modules retrieved successfully.",
+      data: modules,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function listTestPartsByModuleIdHandler(req, res, next) {
+  try {
+    const parts = await listTestPartsByModuleId(
+      req.params.moduleId
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Test parts retrieved successfully.",
+      data: parts,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function listQuestionGroupsByPartIdHandler(req, res, next) {
+  try {
+    const groups = await listQuestionGroupsByPartId(
+      req.params.partId
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Question groups retrieved successfully.",
+      data: groups,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function listQuestionsByPartIdHandler(req, res, next) {
+  try {
+    const questions = await listQuestionsByPartId(
+      req.params.partId
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Questions retrieved successfully.",
+      data: questions,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+
+async function getAnswerKeyByQuestionIdHandler(req, res, next) {
+  try {
+    const answerKey = await getAnswerKeyByQuestionId(
+      req.params.questionId
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Answer key retrieved successfully.",
+      data: answerKey,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function listBandConversionsByVersionIdHandler(req, res, next) {
+  try {
+    const conversions = await listBandConversionsByVersionId(
+      req.params.versionId
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Band conversions retrieved successfully.",
+      data: conversions,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function deleteTestVersionHandler(req, res, next) {
+  try {
+    const result = await deleteTestVersion(req.params.versionId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Test version deleted successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+
+async function deleteTestModuleHandler(req, res, next) {
+  try {
+    const result = await deleteTestModule(req.params.moduleId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Test module deleted successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function deleteTestPartHandler(req, res, next) {
+  try {
+    const result = await deleteTestPart(req.params.partId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Test part deleted successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+ 
+async function deleteQuestionGroupHandler(req, res, next) {
+  try {
+    const result = await deleteQuestionGroup(req.params.groupId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Question group deleted successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function deleteQuestionHandler(req, res, next) {
+  try {
+    const result = await deleteQuestion(req.params.questionId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Question deleted successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function deleteAnswerKeyByQuestionIdHandler(req, res, next) {
+  try {
+    const result = await deleteAnswerKeyByQuestionId(
+      req.params.questionId
+    );
+
+    return res.status(200).json({
+      success: true,
+      message: "Answer key deleted successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
+async function deleteBandConversionHandler(req, res, next) {
+  try {
+    const result = await deleteBandConversion(req.params.conversionId);
+
+    return res.status(200).json({
+      success: true,
+      message: "Band conversion deleted successfully.",
+      data: result,
+    });
+  } catch (error) {
+    return next(error);
+  }
+}
+
 module.exports = {
   createBookHandler,
   listBooksHandler,
@@ -1512,5 +1728,20 @@ module.exports = {
   bulkImportTestHandler,
   validateTestVersionHandler,
   publishTestVersionHandler,
+  listTestModulesByVersionIdHandler,
+  listTestPartsByModuleIdHandler,
+  listQuestionGroupsByPartIdHandler,
+  listQuestionsByPartIdHandler,
+  getAnswerKeyByQuestionIdHandler,
+  listBandConversionsByVersionIdHandler,
+  deleteTestVersionHandler,
+  deleteTestModuleHandler,
+  deleteTestPartHandler,
+  deleteQuestionGroupHandler,
+  deleteQuestionHandler,
+  deleteAnswerKeyByQuestionIdHandler,
+  deleteBandConversionHandler,
+  
 };
+
 

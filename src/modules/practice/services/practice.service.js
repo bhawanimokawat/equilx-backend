@@ -8,7 +8,7 @@ async function listPracticeTests({
   section,
 } = {}) {
   const where = {
-    status: "PUBLISHED",
+    testType: "PRACTICE",
     book: {
       isActive: true,
     },
@@ -111,7 +111,7 @@ async function getPracticeTestDetails(testId) {
   const test = await prisma.test.findFirst({
     where: {
       id: testId,
-      status: "PUBLISHED",
+      testType: "PRACTICE",
       book: {
         isActive: true,
       },
