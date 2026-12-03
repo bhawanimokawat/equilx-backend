@@ -316,7 +316,67 @@ async function completeSpeakingSubmission({ userId, submissionId }) {
   };
 }
 
+async function getSpeakingSubmissions({ userId, attemptId }) {
+  if (!userId || !attemptId) {
+    throw createServiceError(
+      "User ID and attempt ID are required."
+    );
+  }
+
+  const attempt = await prisma.attempt.findFirst({
+    where: {
+      id: attemptId,
+      userId,
+    },
+    select: {
+      id: true,
+    },
+  });
+
+  if (!attempt) {
+    throw createServiceError(
+      "Speaking attempt was not found.",
+      404,
+      "ATTEMPT_NOT_FOUND"
+    );
+  }
+
+  return prisma.speakingSubmission.findMany({
+    where: {
+      userId,
+      attemptId,
+    },
+    orderBy: {
+      partNumber: "asc",
+    },
+    select: {
+      id: true,
+      attemptId: true,
+      partNumber: true,
+      consentStatus: true,
+      transcript: true,
+      submittedAt: true,
+      createdAt: true,
+      recordings: {
+        where: {
+          deletedAt: null,
+        },
+        select: {
+          id: true,
+          mimeType: true,
+          consentStatus: true,
+          createdAt: true,
+        },
+        orderBy: {
+          createdAt: "desc",
+        },
+      },
+    },
+  });
+}
+
 module.exports = {
   createSpeakingSubmission,
   completeSpeakingSubmission,
+  getSpeakingSubmissions,
 };

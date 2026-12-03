@@ -2,18 +2,22 @@
 const env = require("../../../config/env");
 
 const configuredModels = [
-    {
-        modelName: env.GEMINI_MODEL,
-        purposes: ["WRITING"],
-    },
-    {
-        modelName: env.GEMINI_SPEAKING_MODEL,
-        purposes: ["SPEAKING"],
-    },
-    {
-        modelName: env.GEMINI_TRANSCRIPTION_MODEL,
-        purposes: ["TRANSCRIPTION"],
-    },
+  {
+    modelName: env.GEMINI_MODEL,
+    purposes: ["WRITING"],
+  },
+  {
+    modelName: env.GEMINI_SPEAKING_MODEL,
+    purposes: ["SPEAKING"],
+  },
+  {
+    modelName: env.GEMINI_SPEAKING_FALLBACK_MODEL || "gemini-3.7-flash",
+    purposes: ["SPEAKING"],
+  },
+  {
+    modelName: env.GEMINI_TRANSCRIPTION_MODEL,
+    purposes: ["TRANSCRIPTION"],
+  },
 ];
 
 // Merge duplicate model IDs while preserving all supported purposes.

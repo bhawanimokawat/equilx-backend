@@ -67,6 +67,16 @@ async function uploadSpeakingRecording(req, res) {
   try {
     const params = submissionIdParamSchema.parse(req.params);
 
+    console.log("[SPEAKING UPLOAD DEBUG]", {
+      fileExists: Boolean(req.file),
+      fieldname: req.file?.fieldname,
+      originalname: req.file?.originalname,
+      mimetype: req.file?.mimetype,
+      size: req.file?.size,
+      bufferExists: Buffer.isBuffer(req.file?.buffer),
+      body: req.body,
+    });
+
     const durationSeconds =
       req.body.durationSeconds !== undefined
         ? Number(req.body.durationSeconds)
@@ -85,14 +95,14 @@ async function uploadSpeakingRecording(req, res) {
         ? "This recording was already uploaded successfully."
         : "Speaking recording uploaded successfully.",
       data: {
-  ...result.recording,
-  fileSizeBytes: result.recording.fileSizeBytes?.toString() ?? null,
-},
+        ...result.recording,
+        fileSizeBytes: result.recording.fileSizeBytes?.toString() ?? null,
+      },
     });
   } catch (error) {
-  console.error("[SPEAKING_RECORDING_UPLOAD_ERROR]", error);
-  return sendError(res, error);
-}
+    console.error("[SPEAKING_RECORDING_UPLOAD_ERROR]", error);
+    return sendError(res, error);
+  }
 }
 
 async function completeSpeakingSubmission(req, res) {
@@ -135,9 +145,36 @@ async function withdrawRecordingConsent(req, res) {
   }
 }
 
+async function getSpeakingSubmissions(req, res) {
+  const params = validateRequest(
+    attemptIdParamSchema,
+    req.params,
+    res
+  );
+
+  if (!params) return;
+
+  try {
+    const submissions =
+      await speakingService.getSpeakingSubmissions({
+        userId: req.user.id,
+        attemptId: params.attemptId,
+      });
+
+    return res.status(200).json({
+      success: true,
+      message: "Speaking submissions fetched successfully.",
+      data: submissions,
+    });
+  } catch (error) {
+    return sendError(res, error);
+  }
+}
+
 module.exports = {
   createSpeakingSubmission,
   uploadSpeakingRecording,
   completeSpeakingSubmission,
   withdrawRecordingConsent,
+  getSpeakingSubmissions,
 };

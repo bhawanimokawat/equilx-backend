@@ -37,6 +37,9 @@ router.use(requireAuth);
 // Create a Speaking submission.
 router.post( "/attempts/:attemptId/submissions", speakingController.createSpeakingSubmission);
 
+// Get Speaking submissions for an attempt.
+router.get("/attempts/:attemptId/submissions",speakingController.getSpeakingSubmissions);
+
 // Upload audio recording.
 router.post( "/submissions/:submissionId/recordings", upload.single("recording"), speakingController.uploadSpeakingRecording);
 
