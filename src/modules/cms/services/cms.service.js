@@ -1280,7 +1280,7 @@ async function bulkImportTest(data) {
             });
 
             for (const questionData of groupData.questions) {
-              await tx.question.create({
+                await tx.question.create({
                 data: {
                   testPartId: testPart.id,
                   questionGroupId: questionGroup.id,
@@ -1289,20 +1289,26 @@ async function bulkImportTest(data) {
                   content: questionData.content,
                   marks: questionData.marks ?? 1,
                   position: questionData.position,
-                  answerKey: {
-                    create: {
-                      acceptedAnswers:
-                        questionData.answerKey.acceptedAnswers,
-                      ...(questionData.answerKey.explanation != null && {
-                        explanation: questionData.answerKey.explanation,
-                      }),
-                      ...(questionData.answerKey.markingRules != null && {
-                        markingRules: questionData.answerKey.markingRules,
-                      }),
+
+                  ...(questionData.answerKey != null && {
+                    answerKey: {
+                      create: {
+                        acceptedAnswers:
+                          questionData.answerKey.acceptedAnswers,
+
+                        ...(questionData.answerKey.explanation != null && {
+                          explanation: questionData.answerKey.explanation,
+                        }),
+
+                        ...(questionData.answerKey.markingRules != null && {
+                          markingRules: questionData.answerKey.markingRules,
+                        }),
+                      },
                     },
-                  },
+                  }),
                 },
               });
+
 
               importedQuestions += 1;
             }
@@ -1326,7 +1332,7 @@ async function bulkImportTest(data) {
 
 
 async function validateTestVersion(versionId, db = prisma) {
- const version = await db.testVersion.findUnique({
+  const version = await db.testVersion.findUnique({
     where: { id: versionId },
     include: {
       test: {
@@ -1491,17 +1497,17 @@ async function validateTestVersion(versionId, db = prisma) {
           });
         }
 
-       
-if (
-  ["LISTENING", "READING"].includes(module.section) &&
-  objectivelyScoredTypes.has(question.questionType) &&
-  !question.answerKey
-) {
-  errors.push({
-    code: "MISSING_ANSWER_KEY",
-    message: `Question ${question.questionNumber} requires an answer key.`,
-  });
-}
+
+        if (
+          ["LISTENING", "READING"].includes(module.section) &&
+          objectivelyScoredTypes.has(question.questionType) &&
+          !question.answerKey
+        ) {
+          errors.push({
+            code: "MISSING_ANSWER_KEY",
+            message: `Question ${question.questionNumber} requires an answer key.`,
+          });
+        }
 
       }
     }

@@ -3,6 +3,14 @@ const {
   saveObjectiveSectionScore,
 } = require("../../results/services/score-persistence.service");
 
+const path = require("node:path");
+const { createReadStream } = require("node:fs");
+
+const {
+  getAudioFileInfo,
+  normalizeMimeType,
+} = require("../../cms/storage/audio.storage");
+
 function createServiceError(message, statusCode, code) {
   const error = new Error(message);
   error.statusCode = statusCode;
@@ -894,6 +902,235 @@ return {
 };
 }
 
+
+
+async function getAttemptPartAudio({
+  userId,
+  attemptId,
+  partId,
+  rangeHeader,
+}) {
+  if (!userId) {
+    throw createServiceError(
+      "Authentication is required.",
+      401,
+      "UNAUTHORIZED"
+    );
+  }
+
+  // 1. Verify attempt ownership and retrieve its scope.
+  const attempt = await prisma.attempt.findFirst({
+    where: {
+      id: attemptId,
+      userId,
+    },
+    select: {
+      id: true,
+      testVersionId: true,
+      usageType: true,
+      moduleId: true,
+      partId: true,
+      status: true,
+      deadlineAt: true,
+    },
+  });
+
+  if (!attempt) {
+    throw createServiceError(
+      "Attempt not found.",
+      404,
+      "ATTEMPT_NOT_FOUND"
+    );
+  }
+
+  if (attempt.status !== "IN_PROGRESS") {
+    throw createServiceError(
+      "Audio is available only during an active attempt.",
+      403,
+      "ATTEMPT_NOT_ACTIVE"
+    );
+  }
+
+  if (
+    attempt.deadlineAt &&
+    new Date() >= attempt.deadlineAt
+  ) {
+    throw createServiceError(
+      "The attempt deadline has passed.",
+      403,
+      "ATTEMPT_DEADLINE_PASSED"
+    );
+  }
+
+  // 2. Verify that the requested part belongs to this test version.
+  const part = await prisma.testPart.findFirst({
+    where: {
+      id: partId,
+      testModule: {
+        testVersionId: attempt.testVersionId,
+        section: "LISTENING",
+      },
+    },
+    select: {
+      id: true,
+      audioAssetKey: true,
+      testModule: {
+        select: {
+          id: true,
+        },
+      },
+    },
+  });
+
+  if (!part) {
+    throw createServiceError(
+      "Listening part does not belong to this attempt.",
+      403,
+      "PART_NOT_IN_ATTEMPT_SCOPE"
+    );
+  }
+
+  // 3. Restrict practice attempts to their selected module or part.
+  if (attempt.usageType === "PRACTICE") {
+    const matchesSelectedScope =
+      (attempt.partId && attempt.partId === part.id) ||
+      (attempt.moduleId &&
+        attempt.moduleId === part.testModule.id);
+
+    if (!matchesSelectedScope) {
+      throw createServiceError(
+        "This audio is outside the selected practice scope.",
+        403,
+        "PART_NOT_IN_ATTEMPT_SCOPE"
+      );
+    }
+  }
+
+  if (!part.audioAssetKey) {
+    throw createServiceError(
+      "Listening audio is not available.",
+      404,
+      "AUDIO_NOT_FOUND"
+    );
+  }
+
+  // 4. Resolve private storage metadata.
+  const { filePath, fileSize } = await getAudioFileInfo({
+    storageKey: part.audioAssetKey,
+  });
+
+  const extension = part.audioAssetKey
+    .split(".")
+    .pop()
+    .toLowerCase();
+
+  const mimeTypes = {
+    mp3: "audio/mpeg",
+    m4a: "audio/mp4",
+    wav: "audio/wav",
+    ogg: "audio/ogg",
+    aac: "audio/aac",
+    flac: "audio/flac",
+    webm: "audio/webm",
+  };
+
+  const contentType = mimeTypes[extension] || "application/octet-stream";
+
+  const headers = {
+    "Content-Type": contentType,
+    "Accept-Ranges": "bytes",
+    "Cache-Control": "private, no-store",
+    "X-Content-Type-Options": "nosniff",
+  };
+
+  // 5. Handle normal playback without a Range header.
+  if (!rangeHeader) {
+    return {
+      stream: createReadStream(filePath),
+      statusCode: 200,
+      headers: {
+        ...headers,
+        "Content-Length": fileSize,
+      },
+    };
+  }
+
+  // 6. Parse and validate a single byte range.
+  const rangeMatch = /^bytes=(\d*)-(\d*)$/.exec(rangeHeader);
+
+  if (!rangeMatch) {
+    throw createServiceError(
+      "Invalid audio byte range.",
+      416,
+      "INVALID_AUDIO_RANGE"
+    );
+  }
+
+  const start = rangeMatch[1] === ""
+    ? null
+    : Number(rangeMatch[1]);
+
+  const requestedEnd = rangeMatch[2] === ""
+    ? null
+    : Number(rangeMatch[2]);
+
+  let rangeStart;
+  let rangeEnd;
+
+  if (start === null) {
+    const suffixLength = requestedEnd;
+
+    if (
+      !Number.isSafeInteger(suffixLength) ||
+      suffixLength <= 0
+    ) {
+      throw createServiceError(
+        "Invalid audio byte range.",
+        416,
+        "INVALID_AUDIO_RANGE"
+      );
+    }
+
+    rangeStart = Math.max(fileSize - suffixLength, 0);
+    rangeEnd = fileSize - 1;
+  } else {
+    rangeStart = start;
+    rangeEnd = requestedEnd === null
+      ? fileSize - 1
+      : requestedEnd;
+  }
+
+  if (
+    !Number.isSafeInteger(rangeStart) ||
+    !Number.isSafeInteger(rangeEnd) ||
+    rangeStart < 0 ||
+    rangeStart >= fileSize ||
+    rangeEnd < rangeStart ||
+    rangeEnd >= fileSize
+  ) {
+    throw createServiceError(
+      "Requested audio range is not satisfiable.",
+      416,
+      "INVALID_AUDIO_RANGE"
+    );
+  }
+
+  // 7. Return partial audio content.
+  return {
+    stream: createReadStream(filePath, {
+      start: rangeStart,
+      end: rangeEnd,
+    }),
+    statusCode: 206,
+    headers: {
+      ...headers,
+      "Content-Length": rangeEnd - rangeStart + 1,
+      "Content-Range": `bytes ${rangeStart}-${rangeEnd}/${fileSize}`,
+    },
+  };
+}
+
+
 module.exports = {
   startAttempt,
   saveAnswer,
@@ -903,4 +1140,5 @@ module.exports = {
   getAttemptAnswers,
   getAttemptQuestions,
   getAttemptResult,
+  getAttemptPartAudio,
 };

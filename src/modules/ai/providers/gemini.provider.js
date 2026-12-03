@@ -70,13 +70,15 @@ async function generateText({
 
   const client = await getClient();
 
-  const config = {
-    temperature:
-      generation.temperature ?? aiConfig.generation.temperature,
-    maxOutputTokens:
-      generation.maxOutputTokens ??
-      aiConfig.generation.maxOutputTokens,
-  };
+ const config = {
+  temperature:
+    generation.temperature ?? aiConfig.generation.temperature,
+  maxOutputTokens:
+    generation.maxOutputTokens ??
+    aiConfig.generation.maxOutputTokens,
+
+  responseMimeType: "application/json",
+};
 
   if (systemInstruction) {
     config.systemInstruction = systemInstruction;

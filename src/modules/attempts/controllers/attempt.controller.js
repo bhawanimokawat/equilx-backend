@@ -354,6 +354,64 @@ async function getAttemptResult(req, res, next) {
     next(error);
   }
 }
+
+
+
+async function getAttemptPartAudio(req, res, next) {
+  let audio;
+
+  try {
+    const validation = questionIdParamSchema.safeParse({
+      attemptId: req.params.attemptId,
+      questionId: req.params.partId,
+    });
+
+    if (!validation.success) {
+      return res.status(400).json({
+        success: false,
+        code: "VALIDATION_ERROR",
+        message: "Invalid attempt or part ID.",
+      });
+    }
+
+    const userId = req.user?.id;
+
+    if (!userId) {
+      return res.status(401).json({
+        success: false,
+        code: "UNAUTHORIZED",
+        message: "Authentication is required.",
+      });
+    }
+
+    audio = await attemptService.getAttemptPartAudio({
+      userId,
+      attemptId: validation.data.attemptId,
+      partId: validation.data.questionId,
+      rangeHeader: req.headers.range,
+    });
+
+    res.status(audio.statusCode);
+
+    Object.entries(audio.headers).forEach(([key, value]) => {
+      res.setHeader(key, value);
+    });
+
+    audio.stream.on("error", (error) => {
+      if (!res.headersSent) {
+        next(error);
+      } else {
+        res.destroy(error);
+      }
+    });
+
+    audio.stream.pipe(res);
+  } catch (error) {
+    next(error);
+  }
+}
+
+
 module.exports = {
   startAttempt,
   saveAnswer,
@@ -362,5 +420,6 @@ module.exports = {
   submitAttempt,
   getAttemptAnswers,
   getAttemptQuestions,
-  getAttemptResult
+  getAttemptResult,
+  getAttemptPartAudio,
 };

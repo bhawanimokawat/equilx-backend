@@ -137,6 +137,17 @@ async function createAudioReadStream({ storageKey }) {
   return createReadStream(filePath);
 }
 
+async function getAudioFileInfo({ storageKey }) {
+  const filePath = getSafeFilePath(storageKey);
+
+  const stats = await fs.stat(filePath);
+
+  return {
+    filePath,
+    fileSize: stats.size,
+  };
+}
+
 module.exports = {
   saveAudio,
   deleteAudio,
@@ -145,4 +156,6 @@ module.exports = {
   normalizeMimeType,
   MAX_FILE_SIZE,
   ALLOWED_AUDIO_TYPES,
+  getAudioFileInfo,
+  getAudioFileInfo,
 };

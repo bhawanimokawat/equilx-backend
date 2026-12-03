@@ -1406,6 +1406,7 @@ async function updateTestModuleHandler(req, res) {
 }
 
 
+
 async function bulkImportTestHandler(req, res) {
   try {
     const validation = bulkImportTestSchema.safeParse(req.body);
@@ -1429,27 +1430,17 @@ async function bulkImportTestHandler(req, res) {
       data: result,
     });
   } catch (error) {
+    console.error("[CMS BULK IMPORT ERROR]", error);
+
     if (error.code === "TEST_VERSION_NOT_FOUND") {
-      return res.status(404).json({
-        success: false,
-        error: {
-          code: error.code,
-          message: error.message,
-        },
-      });
+      return sendError(res, 404, error.code, error.message);
     }
 
     if (error.code === "TEST_VERSION_NOT_EDITABLE") {
-      return res.status(409).json({
-        success: false,
-        error: {
-          code: error.code,
-          message: error.message,
-        },
-      });
+      return sendError(res, 409, error.code, error.message);
     }
 
-    return sendError(res, error);
+    return handleError(res, error, "TEST");
   }
 }
 

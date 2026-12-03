@@ -25,7 +25,20 @@ function parseAIResponse(text) {
 
   try {
     parsed = JSON.parse(cleaned);
-  } catch {
+  } catch (error) {
+    const position = Number(
+      error.message.match(/position\s+(\d+)/i)?.[1] ?? 0
+    );
+
+    console.error("[WRITING AI JSON PARSE ERROR]", {
+      error: error.message,
+      responseLength: cleaned.length,
+      errorExcerpt: cleaned.slice(
+        Math.max(0, position - 150),
+        position + 150
+      ),
+    });
+
     throw new Error("AI returned invalid JSON.");
   }
 
