@@ -6,7 +6,7 @@ const { z } = require("zod");
 // --------------------------------------------------
 
 const ownerTypeSchema = z.enum([
-  "STUDENT",
+  "INDIVIDUAL",
   "INSTITUTE",
 ]);
 

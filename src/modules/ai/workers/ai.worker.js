@@ -9,6 +9,7 @@ const {
   generateTextWithFallback,
   transcribeAudioWithFallback,
   generateAudioEvaluationWithFallback,
+  generateSpeakingTextWithFallback,
 } = require("../services/ai-fallback.service");
 
 const { buildWritingPrompt } = require("../prompts/writing.prompt");
@@ -628,6 +629,7 @@ if (evaluation.status !== "COMPLETED") {
 // SPEAKING EVALUATION
 // --------------------------------------------------
 
+
 async function processSpeakingEvaluation({
   job,
   aiJob,
@@ -715,8 +717,11 @@ async function processSpeakingEvaluation({
     );
   }
 
-  if (!submission.partNumber || submission.partNumber < 1 ||
-      submission.partNumber > 3) {
+  if (
+    !submission.partNumber ||
+    submission.partNumber < 1 ||
+    submission.partNumber > 3
+  ) {
     throw createWorkerError(
       "Invalid IELTS Speaking part number."
     );
@@ -764,7 +769,18 @@ async function processSpeakingEvaluation({
     submission,
   });
 
-  const promptData = buildSpeakingPrompt({
+  const filePath = getRecordingFilePath({
+    storageKey: recording.storageKey,
+  });
+
+  let result = null;
+  let evaluationMode = "AUDIO";
+
+  // --------------------------------------------------
+  // 1. TRY AUDIO-BASED SPEAKING EVALUATION
+  // --------------------------------------------------
+
+  const audioPromptData = buildSpeakingPrompt({
     transcript: submission.transcript,
     partNumber: submission.partNumber,
     questions: speakingContext.questions,
@@ -772,23 +788,64 @@ async function processSpeakingEvaluation({
     speechMetrics: null,
   });
 
-  const filePath = getRecordingFilePath({
-    storageKey: recording.storageKey,
-  });
+  try {
+    console.log(
+      "[AI WORKER] Starting audio-based Speaking evaluation."
+    );
 
-  // The actual recording is sent with the transcript prompt.
-  const result = await generateAudioEvaluationWithFallback({
-  prompt: promptData.prompt,
-  systemInstruction: promptData.systemInstruction,
-  filePath,
-  mimeType: recording.mimeType,
-});
+    result = await generateAudioEvaluationWithFallback({
+      prompt: audioPromptData.prompt,
+      systemInstruction: audioPromptData.systemInstruction,
+      filePath,
+      mimeType: recording.mimeType,
+    });
 
-  // Verify consent again before persisting evaluation.
+    console.log(
+      "[AI WORKER] Audio-based Speaking evaluation succeeded."
+    );
+  } catch (audioError) {
+    // --------------------------------------------------
+    // 2. FALL BACK TO TRANSCRIPT-BASED EVALUATION
+    // --------------------------------------------------
+
+    console.warn(
+      "[AI WORKER] Audio evaluation failed. Trying transcript-based evaluation.",
+      audioError.message
+    );
+
+    evaluationMode = "TRANSCRIPT";
+
+    const transcriptPromptData = buildSpeakingPrompt({
+      transcript: submission.transcript,
+      partNumber: submission.partNumber,
+      questions: speakingContext.questions,
+      audioEvidenceAvailable: false,
+      speechMetrics: null,
+    });
+
+    result = await generateSpeakingTextWithFallback({
+      prompt: transcriptPromptData.prompt,
+      systemInstruction: transcriptPromptData.systemInstruction,
+      generation: aiConfig.generation,
+    });
+
+    console.log(
+      "[AI WORKER] Transcript-based Speaking evaluation succeeded."
+    );
+  }
+
+  // --------------------------------------------------
+  // 3. RECHECK CONSENT BEFORE SAVING
+  // --------------------------------------------------
+
   await getSpeakingRecording({
     recordingId,
     userId: aiJob.userId,
   });
+
+  // --------------------------------------------------
+  // 4. SAVE EVALUATION
+  // --------------------------------------------------
 
   await saveSpeakingEvaluation({
     submissionId,
@@ -797,13 +854,18 @@ async function processSpeakingEvaluation({
       model: result.model,
       usage: result.usage,
     },
-    audioEvidenceAvailable: true,
-    pronunciationEvidenceAvailable: true,
+
+    // Audio availability does not automatically mean
+    // pronunciation evidence is available.
+    audioEvidenceAvailable: evaluationMode === "AUDIO",
+    pronunciationEvidenceAvailable: false,
   });
 
   const resultPayload = {
     model: result.model,
     usage: result.usage,
+    evaluationMode,
+    pronunciationStatus: "NOT_ASSESSED",
     evaluationCompleted: true,
   };
 

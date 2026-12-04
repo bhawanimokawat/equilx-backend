@@ -165,6 +165,7 @@ function createAIFallbackService({
         const result = await providerMethod({
           ...options,
           model: modelName,
+          purpose,
         });
 
         console.log(
@@ -221,6 +222,15 @@ function createAIFallbackService({
       });
     },
 
+    // Transcript-based Speaking evaluation using text generation.
+    generateSpeakingTextWithFallback(options) {
+      return executeWithFallback({
+        purpose: "SPEAKING",
+        method: "generateText",
+        options,
+      });
+    },
+
     transcribeAudioWithFallback(options) {
       return executeWithFallback({
         purpose: "TRANSCRIPTION",
@@ -229,6 +239,7 @@ function createAIFallbackService({
       });
     },
 
+    // Audio-based Speaking evaluation.
     generateAudioEvaluationWithFallback(options) {
       return executeWithFallback({
         purpose: "SPEAKING",

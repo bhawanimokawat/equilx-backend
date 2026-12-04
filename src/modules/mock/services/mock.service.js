@@ -1,3 +1,4 @@
+
 const { prisma } = require("../../../config/database");
 const {
   startAttempt,
@@ -5,6 +6,7 @@ const {
 
 async function listMockTests({ page = 1, limit = 10, category } = {}) {
   const where = {
+    testType: "MOCK",
     status: "PUBLISHED",
     book: {
       isActive: true,
@@ -79,6 +81,7 @@ async function getMockTestDetails(testId) {
   const test = await prisma.test.findFirst({
     where: {
       id: testId,
+      testType: "MOCK",
       status: "PUBLISHED",
       book: {
         isActive: true,

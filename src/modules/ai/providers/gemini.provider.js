@@ -57,28 +57,41 @@ async function generateText({
   systemInstruction,
   generation = {},
   model,
+  purpose = "WRITING",
 }) {
   if (typeof prompt !== "string" || !prompt.trim()) {
     throw new Error("A valid AI prompt is required.");
   }
 
+  if (!["WRITING", "SPEAKING"].includes(purpose)) {
+    throw new Error(
+      `Unsupported text generation purpose: ${purpose}.`
+    );
+  }
+
+  const defaultModel =
+    purpose === "SPEAKING"
+      ? aiConfig.gemini.speakingModel
+      : aiConfig.gemini.model;
+
   const selectedModel = resolveModel(
     model,
-    "WRITING",
-    aiConfig.gemini.model
+    purpose,
+    defaultModel
   );
 
   const client = await getClient();
 
- const config = {
-  temperature:
-    generation.temperature ?? aiConfig.generation.temperature,
-  maxOutputTokens:
-    generation.maxOutputTokens ??
-    aiConfig.generation.maxOutputTokens,
+  const config = {
+    temperature:
+      generation.temperature ?? aiConfig.generation.temperature,
 
-  responseMimeType: "application/json",
-};
+    maxOutputTokens:
+      generation.maxOutputTokens ??
+      aiConfig.generation.maxOutputTokens,
+
+    responseMimeType: "application/json",
+  };
 
   if (systemInstruction) {
     config.systemInstruction = systemInstruction;
