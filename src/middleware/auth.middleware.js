@@ -40,7 +40,9 @@ async function requireAuth(req, res, next) {
     }
 
     const user = await prisma.user.findUnique({
-      where: { id: payload.sub },
+      where: {
+        id: payload.sub,
+      },
       select: {
         id: true,
         email: true,
@@ -49,6 +51,7 @@ async function requireAuth(req, res, next) {
         isActive: true,
         createdAt: true,
         tokenVersion: true,
+
         profile: {
           select: {
             name: true,
@@ -56,11 +59,22 @@ async function requireAuth(req, res, next) {
             avatarUrl: true,
           },
         },
+
         memberships: {
-          where: { status: "ACTIVE" },
+          where: {
+            status: "ACTIVE",
+          },
           select: {
+            instituteId: true,
             role: true,
             status: true,
+
+            institute: {
+              select: {
+                id: true,
+                status: true,
+              },
+            },
           },
         },
       },
@@ -87,7 +101,8 @@ async function requireAuth(req, res, next) {
     }
 
     req.user = user;
-    next();
+
+    return next();
   } catch (error) {
     if (
       error.name === "JsonWebTokenError" ||
@@ -103,7 +118,7 @@ async function requireAuth(req, res, next) {
       });
     }
 
-    next(error);
+    return next(error);
   }
 }
 
@@ -129,7 +144,7 @@ function requireSuperAdmin(req, res, next) {
     });
   }
 
-  next();
+  return next();
 }
 
 module.exports = {

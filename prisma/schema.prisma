@@ -117,6 +117,8 @@ model User {
   supportConversations SupportConversation[] @relation("SupportStudent")
   supportMessagesSent  SupportMessage[]      @relation("SupportMessageSender")
 
+  createdStudyMaterials StudyMaterial[] @relation("StudyMaterialCreator")
+
   @@index([isActive, createdAt])
 }
 
@@ -215,6 +217,13 @@ model Institute {
   id          String          @id @default(uuid()) @db.Uuid
   name        String
   slug        String          @unique
+  code        String?         @unique
+  email       String?
+  phone       String?
+  website     String?
+  address     String?
+  description String?
+  logoUrl     String?
   status      InstituteStatus @default(ACTIVE)
   createdById String          @db.Uuid
   createdAt   DateTime        @default(now())
@@ -241,10 +250,11 @@ model Institute {
   billingAddress    String?
   billingCity       String?
   billingState      String?
-  billingStateCode  String? @db.VarChar(2)
-  billingPostalCode String? @db.VarChar(10)
-  billingCountry    String  @default("IN") @db.VarChar(2)
-  gstin             String? @db.VarChar(15)
+  billingStateCode  String?         @db.VarChar(2)
+  billingPostalCode String?         @db.VarChar(10)
+  billingCountry    String          @default("IN") @db.VarChar(2)
+  gstin             String?         @db.VarChar(15)
+  studyMaterials    StudyMaterial[]
 
   @@index([status, createdAt])
 }
@@ -1897,7 +1907,13 @@ model StudyMaterial {
   featured    Boolean             @default(false)
   status      StudyMaterialStatus @default(DRAFT)
 
-  // PDF file metadata
+  createdByUserId String? @db.Uuid
+  createdBy       User?   @relation("StudyMaterialCreator", fields: [createdByUserId], references: [id], onDelete: SetNull)
+
+  // Institute-level material visibility
+  instituteId String?    @db.Uuid
+  institute   Institute? @relation(fields: [instituteId], references: [id], onDelete: Restrict)
+
   fileKey        String?   @unique
   fileName       String?
   fileMimeType   String?
@@ -1914,6 +1930,8 @@ model StudyMaterial {
   @@index([status, createdAt])
   @@index([category, status])
   @@index([type, status])
+  @@index([createdByUserId])
+  @@index([instituteId, status, createdAt])
 }
 
 model StudyMaterialBookmark {

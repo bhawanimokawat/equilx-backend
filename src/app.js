@@ -40,6 +40,7 @@ const invoiceRoutes = require("./modules/invoices/routes/invoice.routes");
 const assignmentRoutes = require("./modules/assignments/routes/assignment.routes");
 const batchRoutes = require("./modules/batches/routes/batch.routes");
 const chatRoutes = require("./modules/chat/routes/chat.routes");
+const instituteProfileRoutes = require("./modules/institute-profile/routes/institute-profile.routes")
 
 // Support chat
 const supportChatRoutes = require("./modules/support-chat/routes/support-chat.routes");
@@ -141,15 +142,9 @@ app.use("/api/v1/users", userRoutes);
 app.use("/api/v1/organizations", organizationRoutes);
 app.use("/api/v1/institutes", membershipRoutes);
 
-app.use(
-  "/api/v1/trainer-invitations",
-  trainerInvitationAcceptanceRoutes
-);
+app.use( "/api/v1/trainer-invitations",trainerInvitationAcceptanceRoutes);
 
-app.use(
-  "/api/v1/student-invitations",
-  studentInvitationAcceptanceRoutes
-);
+app.use("/api/v1/student-invitations", studentInvitationAcceptanceRoutes);
 
 // CRM and CMS
 app.use(
@@ -182,6 +177,7 @@ app.use("/api/v1", assignmentRoutes);
 app.use("/api/v1", batchRoutes);
 app.use("/api/v1", chatRoutes);
 
+
 // Learning modules
 app.use("/api/v1/writing", writingRoutes);
 app.use("/api/v1/speaking", speakingRoutes);
@@ -194,10 +190,11 @@ app.use("/api/v1/materials", studyMaterialRoutes);
 app.use("/api/v1/admin/ai", aiAdminRoutes);
 
 // institute-billing 
-app.use(
-  "/api/v1/institutes/:instituteId/billing",
-  instituteBillingRoutes
-);
+app.use(  "/api/v1/institutes/:instituteId/billing",instituteBillingRoutes);
+
+
+// institue-profile
+app.use("/api/v1/institute-profile", instituteProfileRoutes);
 
 // Error handling
 app.use(notFoundHandler);
